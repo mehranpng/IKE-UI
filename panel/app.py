@@ -78,7 +78,7 @@ def get_persistent_secret_key():
 
 get_secret_key = get_persistent_secret_key
 
-APP_VERSION = "1.10.0"
+APP_VERSION = "1.10.1"
 
 SUB_SESSION_LIFETIME = 3 * 24 * 3600
 
@@ -1822,10 +1822,14 @@ def build_sing_box_config(active_proxies, vip_proxy_map):
         vips_by_proxy.setdefault(pid, []).append(vip)
 
     outbounds = [{"type": "direct", "tag": "direct"}]
+    dns_servers = [
+        {"tag": "dns_direct", "address": "tcp://1.1.1.1", "detour": "direct"}
+    ]
+    dns_rules = []
     rules = [
         {"action": "sniff"},
-        {"port": [53], "outbound": "direct"},
-        {"protocol": "dns", "outbound": "direct"},
+        {"protocol": "dns", "action": "hijack-dns"},
+        {"port": [53], "action": "hijack-dns"},
         {"protocol": "quic", "action": "reject"}
     ]
 
@@ -1853,13 +1857,29 @@ def build_sing_box_config(active_proxies, vip_proxy_map):
             ob["password"] = p["password"]
         outbounds.append(ob)
 
+        vip_cidrs = [f"{vip}/32" for vip in sorted(vips_by_proxy[pid])]
+        dns_servers.append({
+            "tag": f"dns_proxy_{pid}",
+            "address": "tcp://1.1.1.1",
+            "detour": f"proxy_{pid}"
+        })
+        dns_rules.append({
+            "source_ip_cidr": vip_cidrs,
+            "server": f"dns_proxy_{pid}"
+        })
         rules.append({
-            "source_ip_cidr": [f"{vip}/32" for vip in sorted(vips_by_proxy[pid])],
+            "source_ip_cidr": vip_cidrs,
             "outbound": f"proxy_{pid}"
         })
 
     return {
         "log": {"level": "warn", "timestamp": True},
+        "dns": {
+            "servers": dns_servers,
+            "rules": dns_rules,
+            "final": "dns_direct",
+            "strategy": "ipv4_only"
+        },
         "inbounds": [
             {
                 "type": "tun",

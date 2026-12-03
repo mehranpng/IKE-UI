@@ -278,17 +278,19 @@
                                 <td>
                                     <div class="user-cell">
                                         <div class="user-meta">
-                                            <span class="user-name">{{ u.username }}</span>
-                                            {% if u.note %}<span class="user-note">{{ u.note }}</span>{% endif %}
-                                            <span id="user-proxy-slot-{{ u.id }}">
-                                                {% if u_fmt and u_fmt.has_proxy %}
-                                                    {% if u_fmt.proxy_enabled %}
-                                                        <span class="proxy-badge">Proxy</span>
-                                                    {% else %}
-                                                        <span class="proxy-badge proxy-badge-paused">Proxy (Off)</span>
+                                            <div class="user-name-row">
+                                                <span class="user-name">{{ u.username }}</span>
+                                                <span id="user-proxy-slot-{{ u.id }}">
+                                                    {% if u_fmt and u_fmt.has_proxy %}
+                                                        {% if u_fmt.proxy_enabled %}
+                                                            <span class="proxy-badge">Proxy</span>
+                                                        {% else %}
+                                                            <span class="proxy-badge proxy-badge-paused">Proxy (Off)</span>
+                                                        {% endif %}
                                                     {% endif %}
-                                                {% endif %}
-                                            </span>
+                                                </span>
+                                            </div>
+                                            {% if u.note %}<span class="user-note">{{ u.note }}</span>{% endif %}
                                         </div>
                                     </div>
                                 </td>
@@ -1287,6 +1289,10 @@
                 uObj.has_proxy = Boolean(hasProxy);
                 uObj.proxy_enabled = Boolean(proxyEnabled);
             }
+            if (activeInfoUserData && String(activeInfoUserData.id) === String(userId)) {
+                activeInfoUserData.has_proxy = Boolean(hasProxy);
+                activeInfoUserData.proxy_enabled = Boolean(proxyEnabled);
+            }
             const slot = document.getElementById(`user-proxy-slot-${userId}`);
             if (slot) {
                 const html = getProxyBadgeHtml(hasProxy, proxyEnabled);
@@ -1692,8 +1698,16 @@
 
         function onInfoModalEditClick() {
             if (!activeInfoUserId) return;
-            const targetUser = activeInfoUserData || currentUsers.find(u => String(u.id) === String(activeInfoUserId));
+            const userId = activeInfoUserId;
+            const editBtn = document.getElementById(`user-edit-btn-${userId}`);
+            const targetUser = activeInfoUserData
+                || (lastUsersLive && lastUsersLive[userId])
+                || (Array.isArray(currentUsers) ? currentUsers.find(u => String(u.id) === String(userId)) : null);
             closeUserInfoModal();
+            if (editBtn) {
+                openEditModal(editBtn);
+                return;
+            }
             if (targetUser) {
                 openEditModal(
                     targetUser.id,
@@ -2093,9 +2107,11 @@
                 <td>
                     <div class="user-cell">
                         <div class="user-meta">
-                            <span class="user-name">${escapeHtml(u.username)}</span>
+                            <div class="user-name-row">
+                                <span class="user-name">${escapeHtml(u.username)}</span>
+                                <span id="user-proxy-slot-${u.id}">${getProxyBadgeHtml(u.has_proxy, u.proxy_enabled)}</span>
+                            </div>
                             ${u.note ? `<span class="user-note">${escapeHtml(u.note)}</span>` : ''}
-                            <span id="user-proxy-slot-${u.id}">${getProxyBadgeHtml(u.has_proxy, u.proxy_enabled)}</span>
                         </div>
                     </div>
                 </td>
