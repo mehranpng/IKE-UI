@@ -1862,7 +1862,7 @@ def build_sing_box_config(active_proxies, vip_proxy_map):
         vip_cidrs = [f"{vip}/32" for vip in sorted(vips_by_proxy[pid])]
         dns_servers.append({
             "tag": f"dns_proxy_{pid}",
-            "address": "https://1.1.1.1/dns-query",
+            "address": "https://cloudflare-dns.com/dns-query",
             "detour": f"proxy_{pid}"
         })
         dns_rules.append({
