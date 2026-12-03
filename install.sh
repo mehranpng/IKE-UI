@@ -550,6 +550,48 @@ bootstrap_environment() {
     fi
 }
 
+install_sing_box() {
+    local sb_ver="1.11.4"
+    local bin_dir="${INSTALL_DIR}/bin"
+    local sb_bin="${bin_dir}/sing-box"
+    if [ -x "${sb_bin}" ]; then
+        return 0
+    fi
+
+    local arch
+    arch=$(uname -m)
+    case "$arch" in
+        x86_64|amd64) arch="amd64" ;;
+        aarch64|arm64) arch="arm64" ;;
+        *)
+            echo -e "${YELLOW}[!] Unsupported architecture (${arch}) for sing-box; skipping proxy engine install.${NC}"
+            return 0
+            ;;
+    esac
+
+    echo -e "${CYAN}[*] Installing sing-box v${sb_ver} (${arch}) for per-user proxy routing...${NC}"
+    mkdir -p "${bin_dir}"
+    local tmp_dir
+    tmp_dir=$(mktemp -d)
+    local url="https://github.com/SagerNet/sing-box/releases/download/v${sb_ver}/sing-box-${sb_ver}-linux-${arch}.tar.gz"
+    if curl -fsSL --max-time 60 -o "${tmp_dir}/sing-box.tar.gz" "${url}" \
+        && tar -xzf "${tmp_dir}/sing-box.tar.gz" -C "${tmp_dir}" >/dev/null 2>&1; then
+        local extracted
+        extracted=$(find "${tmp_dir}" -type f -name "sing-box" | head -n 1)
+        if [ -n "${extracted}" ] && [ -f "${extracted}" ]; then
+            mv "${extracted}" "${sb_bin}"
+            chmod 755 "${sb_bin}"
+            echo -e "${GREEN}[+] sing-box v${sb_ver} installed at ${sb_bin}.${NC}"
+        else
+            echo -e "${YELLOW}[!] sing-box binary not found in archive; you can install it later from the Proxies page.${NC}"
+        fi
+    else
+        echo -e "${YELLOW}[!] Could not download sing-box v${sb_ver}; you can install it later from the Proxies page.${NC}"
+    fi
+    rm -rf "${tmp_dir}"
+    return 0
+}
+
 apply_firewall() {
     detect_network
     iptables -t nat -C POSTROUTING -s 10.10.10.0/24 -o "$NET_IFACE" -j MASQUERADE 2>/dev/null || \
@@ -871,6 +913,8 @@ SEC_EOF
 net.ipv4.ip_forward = 1
 net.ipv4.conf.all.accept_redirects = 0
 net.ipv4.conf.all.send_redirects = 0
+net.ipv4.conf.all.rp_filter = 2
+net.ipv4.conf.default.rp_filter = 2
 SYSCTL_EOF
     sysctl -p /etc/sysctl.d/99-ikev2-vpn.conf >/dev/null 2>&1 || true
 
@@ -897,6 +941,7 @@ RULES_EOF
     python3 -m venv "${INSTALL_DIR}/venv"
     "${INSTALL_DIR}/venv/bin/pip" install --upgrade pip >/dev/null
     "${INSTALL_DIR}/venv/bin/pip" install -r "${INSTALL_DIR}/panel/requirements.txt" >/dev/null
+    install_sing_box
 
     SERVER_DOMAIN="${DOMAIN}" DB_PATH="${DB_PATH}" SECRETS_PATH="${SECRETS_PATH}" SECRET_KEY_PATH="${SECRET_KEY_PATH}" \
     ADMIN_USER="${ADMIN_USER}" ADMIN_PASS="${ADMIN_PASS}" PANEL_PORT="${PANEL_PORT}" PANEL_PATH="${PANEL_PATH}" \
@@ -1307,6 +1352,13 @@ RENEW_EOF
     fi
 
     apply_firewall >/dev/null 2>&1 || true
+    install_sing_box
+
+    if [ -f /etc/sysctl.d/99-ikev2-vpn.conf ]; then
+        grep -q "^net.ipv4.conf.all.rp_filter" /etc/sysctl.d/99-ikev2-vpn.conf || echo "net.ipv4.conf.all.rp_filter = 2" >> /etc/sysctl.d/99-ikev2-vpn.conf
+        grep -q "^net.ipv4.conf.default.rp_filter" /etc/sysctl.d/99-ikev2-vpn.conf || echo "net.ipv4.conf.default.rp_filter = 2" >> /etc/sysctl.d/99-ikev2-vpn.conf
+        sysctl -p /etc/sysctl.d/99-ikev2-vpn.conf >/dev/null 2>&1 || true
+    fi
 
     if [ -f "${DB_PATH}" ] && [ -n "$cur_port" ]; then
         DB_PATH="${DB_PATH}" CFG_VAL="${cur_port}" python3 -c "import os, sqlite3; conn=sqlite3.connect(os.environ['DB_PATH']); cursor=conn.cursor(); cursor.execute(\"INSERT INTO system_config (key, value) VALUES ('panel_port', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value\", (os.environ['CFG_VAL'],)); conn.commit(); conn.close()" 2>/dev/null || true

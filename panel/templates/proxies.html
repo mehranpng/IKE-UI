@@ -1,0 +1,715 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <meta name="csrf-token" content="{{ csrf_token }}">
+    <title>IKE-UI - Outbound Proxies</title>
+    <link rel="icon" type="image/svg+xml" href="{{ url_for('static', filename='logo/ike-ui.svg') }}">
+    <link rel="alternate icon" href="{{ url_for('static', filename='logo/favicon.ico') }}">
+    <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@500;600;700;800&family=Space+Grotesk:wght@600;700;800&family=JetBrains+Mono:wght@500;700&display=swap" rel="stylesheet">
+</head>
+<body>
+    <div class="app-layout">
+        <header class="navbar">
+            <div class="brand">
+                <a href="{{ url_for('dashboard') }}" class="brand-logo" aria-label="IKE-UI">
+                    <img src="{{ url_for('static', filename='logo/ike-ui.svg') }}" alt="IKE-UI">
+                </a>
+                <span class="brand-badge">v{{ app_version }}</span>
+            </div>
+
+            <div class="nav-actions">
+                <a href="{{ url_for('dashboard') }}" class="btn btn-secondary btn-icon" title="Dashboard" aria-label="Dashboard">
+                    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                        <rect x="3" y="3" width="7" height="9" rx="1"/>
+                        <rect x="14" y="3" width="7" height="5" rx="1"/>
+                        <rect x="14" y="12" width="7" height="9" rx="1"/>
+                        <rect x="3" y="16" width="7" height="5" rx="1"/>
+                    </svg>
+                </a>
+                <a href="{{ url_for('proxies_page') }}" class="btn btn-primary btn-icon" title="Outbound Proxies" aria-label="Outbound Proxies">
+                    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                        <circle cx="12" cy="12" r="10"/>
+                        <line x1="2" y1="12" x2="22" y2="12"/>
+                        <path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"/>
+                    </svg>
+                </a>
+                <a href="{{ url_for('settings') }}" class="btn btn-secondary btn-icon settings-nav-btn" title="Settings" aria-label="Settings">
+                    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                        <circle cx="12" cy="12" r="3"/>
+                        <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-2 2 2 2 0 0 1-2-2v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83 0 2 2 0 0 1 0-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1-2-2 2 2 0 0 1 2-2h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 2-2 2 2 0 0 1 2 2v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 2 2 2 2 0 0 1-2 2h-.09a1.65 1.65 0 0 0-1.51 1z"/>
+                    </svg>
+                </a>
+                <a href="{{ url_for('logout') }}" class="btn btn-outline btn-icon" title="Logout" aria-label="Logout">
+                    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                        <path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/>
+                        <polyline points="16 17 21 12 16 7"/>
+                        <line x1="21" y1="12" x2="9" y2="12"/>
+                    </svg>
+                </a>
+            </div>
+        </header>
+
+        <main class="main-content">
+            <div class="card settings-card" style="margin-bottom: 1.5rem;">
+                <div class="card-header settings-header-flex">
+                    <div class="settings-header-title">
+                        <h2>Proxy Routing Engine</h2>
+                        <p>Per-user outbound routing via sing-box TUN (v{{ engine.version }}) — existing direct users remain untouched</p>
+                    </div>
+                    <div class="settings-header-actions" style="display: flex; align-items: center; gap: 0.75rem;">
+                        <span id="engineStatusPill" class="status-pill {% if engine.installed %}status-active{% else %}status-disabled{% endif %}">
+                            <span class="status-dot"></span>
+                            <span id="engineStatusText">{% if engine.installed %}Ready{% else %}Not Installed{% endif %}</span>
+                        </span>
+                        {% if not engine.installed %}
+                        <button type="button" class="btn btn-primary btn-sm" id="btnInstallEngine" onclick="installProxyEngine()">
+                            Install Engine
+                        </button>
+                        {% endif %}
+                    </div>
+                </div>
+                <div class="card-body">
+                    <div class="settings-status-box">
+                        <div class="settings-status-info">
+                            <div class="settings-status-text">
+                                <div class="settings-status-title" id="engineDetailTitle">
+                                    {% if engine.running %}
+                                        Active TUN Tunnel (ike-proxy0) — {{ engine.routed_vips }} session(s) routed
+                                    {% elif engine.installed %}
+                                        Standby — Starts automatically when a proxied user connects
+                                    {% else %}
+                                        Engine binary missing at {{ engine.bin_path }}
+                                    {% endif %}
+                                </div>
+                                <div class="settings-status-desc">
+                                    Assign a proxy to any user from the Dashboard. Remove the proxy at any time to restore direct server traffic.
+                                </div>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+            </div>
+
+            <div class="card table-card">
+                <div class="card-header">
+                    <div class="header-left">
+                        <h2>Outbound Proxies</h2>
+                    </div>
+                    <div class="header-actions">
+                        <button type="button" class="btn btn-primary" onclick="openProxyModal()">
+                            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5">
+                                <line x1="12" y1="5" x2="12" y2="19"/>
+                                <line x1="5" y1="12" x2="19" y2="12"/>
+                            </svg>
+                            Add Proxy
+                        </button>
+                    </div>
+                </div>
+
+                <div class="table-responsive">
+                    <table class="data-table">
+                        <thead>
+                            <tr>
+                                <th>Name</th>
+                                <th>Protocol</th>
+                                <th>Server</th>
+                                <th>Users</th>
+                                <th>Last Test</th>
+                                <th>Status</th>
+                                <th class="text-right">Actions</th>
+                            </tr>
+                        </thead>
+                        <tbody id="proxiesTableBody">
+                            {% for p in proxies %}
+                            <tr id="proxy-row-{{ p.id }}">
+                                <td>
+                                    <div class="user-cell">
+                                        <div class="user-meta">
+                                            <span class="user-name">{{ p.name }}</span>
+                                            {% if p.has_auth %}<span class="user-note">Auth enabled</span>{% endif %}
+                                        </div>
+                                    </div>
+                                </td>
+                                <td><span class="proxy-proto-pill">{{ p.protocol | upper }}</span></td>
+                                <td><span class="stat-mono">{{ p.host }}:{{ p.port }}</span></td>
+                                <td><span class="badge badge-neutral">{{ p.assigned_users }}</span></td>
+                                <td id="proxy-health-{{ p.id }}">
+                                    {% if p.last_check_status == 'ok' %}
+                                        <span class="badge badge-online">{{ p.last_check_ip }} ({{ p.last_check_latency_ms }}ms)</span>
+                                    {% elif p.last_check_status %}
+                                        <span class="badge badge-danger" title="{{ p.last_check_status }}">Failed</span>
+                                    {% else %}
+                                        <span class="sub-text">Untested</span>
+                                    {% endif %}
+                                </td>
+                                <td>
+                                    <span id="proxy-status-{{ p.id }}" class="status-pill {% if p.is_active == 1 %}status-active{% else %}status-disabled{% endif %}">
+                                        {% if p.is_active == 1 %}Active{% else %}Disabled{% endif %}
+                                    </span>
+                                </td>
+                                <td class="text-right">
+                                    <div class="action-buttons">
+                                        <label class="switch-toggle" title="Toggle Active Status">
+                                            <input type="checkbox" {% if p.is_active == 1 %}checked{% endif %} onchange="toggleProxy({{ p.id }}, this)">
+                                            <span class="switch-slider"></span>
+                                        </label>
+                                        <button type="button" class="btn-icon btn-info-user" id="proxy-test-btn-{{ p.id }}" onclick="testSavedProxy({{ p.id }})" title="Test Proxy">
+                                            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                                                <polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/>
+                                            </svg>
+                                        </button>
+                                        <button type="button" class="btn-icon btn-edit-user" onclick='openEditProxyModal({{ p | tojson }})' title="Edit Proxy">
+                                            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                                                <path d="M17 3a2.828 2.828 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5L17 3z"/>
+                                            </svg>
+                                        </button>
+                                        <button type="button" class="btn-icon text-danger" onclick="confirmDeleteProxy({{ p.id }}, {{ p.name | tojson }})" title="Delete Proxy">
+                                            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                                                <polyline points="3 6 5 6 21 6"/>
+                                                <path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/>
+                                            </svg>
+                                        </button>
+                                    </div>
+                                </td>
+                            </tr>
+                            {% else %}
+                            <tr id="emptyProxiesRow">
+                                <td colspan="7" class="text-center empty-state">No proxies added yet. Click "Add Proxy" to add one.</td>
+                            </tr>
+                            {% endfor %}
+                        </tbody>
+                    </table>
+                </div>
+            </div>
+        </main>
+    </div>
+
+    <div id="proxyModal" class="modal">
+        <div class="modal-content" style="max-width: 520px;">
+            <div class="modal-header">
+                <h3 id="proxyModalTitle">Add Outbound Proxy</h3>
+                <button class="btn-close" onclick="closeProxyModal()">&times;</button>
+            </div>
+            <form id="proxyForm" novalidate onsubmit="submitProxyForm(event)">
+                <div class="modal-body">
+                    <div class="proxy-paste-box">
+                        <div class="label-row">
+                            <label for="proxyQuickPaste">Quick Paste (Link or Raw String)</label>
+                            <span id="proxyPasteStatus" class="sub-text"></span>
+                        </div>
+                        <input type="text" id="proxyQuickPaste" placeholder="socks5://user:pass@host:port  or  user:pass@host:port  or  host:port" oninput="handleQuickPaste(this.value)">
+                        <span class="sub-text">Supports <code>socks5://</code>, <code>http://</code>, <code>user:pass@host:port</code>, <code>host:port:user:pass</code>, or <code>host:port</code></span>
+                    </div>
+
+                    <div class="form-row">
+                        <div class="form-group col">
+                            <label for="proxyName">Display Name</label>
+                            <input type="text" id="proxyName" name="name" placeholder="e.g. US New York Sticky">
+                        </div>
+                        <div class="form-group col" style="max-width: 150px;">
+                            <label for="proxyProtocol">Protocol</label>
+                            <select id="proxyProtocol" name="protocol" class="form-select">
+                                <option value="socks5">SOCKS5</option>
+                                <option value="http">HTTP</option>
+                            </select>
+                        </div>
+                    </div>
+
+                    <div class="form-row">
+                        <div class="form-group col">
+                            <label for="proxyHost">Host / IP</label>
+                            <input type="text" id="proxyHost" name="host" placeholder="gw.proxi.st" required>
+                        </div>
+                        <div class="form-group col" style="max-width: 130px;">
+                            <label for="proxyPort">Port</label>
+                            <input type="number" id="proxyPort" name="port" min="1" max="65535" placeholder="9999" required>
+                        </div>
+                    </div>
+
+                    <div class="form-row">
+                        <div class="form-group col">
+                            <label for="proxyUsername">Username (Optional)</label>
+                            <input type="text" id="proxyUsername" name="username" placeholder="Optional">
+                        </div>
+                        <div class="form-group col">
+                            <div class="label-row">
+                                <label for="proxyPassword">Password (Optional)</label>
+                                <button type="button" class="btn-text-action" onclick="toggleProxyPwdVisibility()">Show</button>
+                            </div>
+                            <input type="password" id="proxyPassword" name="password" placeholder="Optional">
+                        </div>
+                    </div>
+
+                    <div id="proxyTestBanner" class="proxy-test-banner" style="display: none;"></div>
+                </div>
+                <div class="modal-footer" style="justify-content: space-between;">
+                    <button type="button" class="btn btn-secondary" id="btnTestModalProxy" onclick="testModalProxy()">Test Proxy</button>
+                    <div style="display: flex; gap: 0.65rem;">
+                        <button type="button" class="btn btn-secondary" onclick="closeProxyModal()">Cancel</button>
+                        <button type="submit" class="btn btn-primary" id="btnSaveProxy">Save Proxy</button>
+                    </div>
+                </div>
+            </form>
+        </div>
+    </div>
+
+    <div id="deleteProxyModal" class="modal">
+        <div class="modal-content" style="max-width: 420px;">
+            <div class="modal-header">
+                <h3>Delete Proxy</h3>
+                <button class="btn-close" onclick="closeDeleteProxyModal()">&times;</button>
+            </div>
+            <div class="modal-body">
+                <p>Are you sure you want to delete <strong id="deleteProxyName"></strong>? Any users assigned to this proxy will revert to Direct Server IP.</p>
+            </div>
+            <div class="modal-footer">
+                <button type="button" class="btn btn-secondary" onclick="closeDeleteProxyModal()">Cancel</button>
+                <button type="button" class="btn btn-danger" id="btnConfirmDeleteProxy" onclick="executeDeleteProxy()">Delete</button>
+            </div>
+        </div>
+    </div>
+
+    <div id="toastContainer" class="toast-container"></div>
+
+    <script>
+        const BASE_PATH = "{{ request.script_root }}";
+        const CSRF_TOKEN = document.querySelector('meta[name="csrf-token"]')?.getAttribute('content') || '';
+        let editingProxyId = null;
+        let deletingProxyId = null;
+
+        function escapeHtml(str) {
+            return String(str ?? '')
+                .replace(/&/g, '&amp;')
+                .replace(/</g, '&lt;')
+                .replace(/>/g, '&gt;')
+                .replace(/"/g, '&quot;')
+                .replace(/'/g, '&#39;');
+        }
+
+        function showToast(msg, type = 'info', duration = 3500) {
+            const container = document.getElementById('toastContainer');
+            if (!container) return;
+            const toast = document.createElement('div');
+            toast.className = `toast toast-${type}`;
+            toast.textContent = msg;
+            container.appendChild(toast);
+            setTimeout(() => toast.classList.add('show'), 10);
+            setTimeout(() => {
+                toast.classList.remove('show');
+                setTimeout(() => toast.remove(), 250);
+            }, duration);
+        }
+
+        function parseProxyStringClient(raw) {
+            const s = (raw || '').trim();
+            if (!s) return null;
+            let protocol = document.getElementById('proxyProtocol').value || 'socks5';
+            let host = '';
+            let port = '';
+            let username = '';
+            let password = '';
+
+            if (s.includes('://')) {
+                try {
+                    const normalized = s.replace(/^socks5h:\/\//i, 'socks5://').replace(/^socks:\/\//i, 'socks5://');
+                    const u = new URL(normalized);
+                    const sch = u.protocol.replace(':', '').toLowerCase();
+                    if (sch === 'socks5') protocol = 'socks5';
+                    else if (sch === 'http' || sch === 'https') protocol = 'http';
+                    else return null;
+                    host = (u.hostname || '').replace(/^\[|\]$/g, '');
+                    port = u.port;
+                    username = decodeURIComponent(u.username || '');
+                    password = decodeURIComponent(u.password || '');
+                } catch (e) {
+                    return null;
+                }
+            } else if (s.includes('@')) {
+                const atIdx = s.lastIndexOf('@');
+                const auth = s.slice(0, atIdx);
+                const addr = s.slice(atIdx + 1);
+                const colonIdx = addr.lastIndexOf(':');
+                if (colonIdx <= 0) return null;
+                host = addr.slice(0, colonIdx).replace(/^\[|\]$/g, '').trim();
+                port = addr.slice(colonIdx + 1).trim();
+                const authColon = auth.indexOf(':');
+                if (authColon >= 0) {
+                    username = decodeURIComponent(auth.slice(0, authColon));
+                    password = decodeURIComponent(auth.slice(authColon + 1));
+                } else {
+                    username = decodeURIComponent(auth);
+                }
+            } else {
+                const parts = s.split(':');
+                if (parts.length === 2) {
+                    host = parts[0].trim();
+                    port = parts[1].trim();
+                } else if (parts.length === 4) {
+                    host = parts[0].trim();
+                    port = parts[1].trim();
+                    username = parts[2];
+                    password = parts[3];
+                } else {
+                    return null;
+                }
+            }
+
+            const portNum = parseInt(port, 10);
+            if (!host || isNaN(portNum) || portNum < 1 || portNum > 65535) return null;
+            return { protocol, host, port: portNum, username, password };
+        }
+
+        function handleQuickPaste(val) {
+            const statusEl = document.getElementById('proxyPasteStatus');
+            const trimmed = (val || '').trim();
+            if (!trimmed) {
+                statusEl.textContent = '';
+                return;
+            }
+            const parsed = parseProxyStringClient(trimmed);
+            if (!parsed) {
+                statusEl.textContent = 'Format not recognized';
+                statusEl.style.color = 'var(--danger)';
+                return;
+            }
+            document.getElementById('proxyProtocol').value = parsed.protocol;
+            document.getElementById('proxyHost').value = parsed.host;
+            document.getElementById('proxyPort').value = parsed.port;
+            document.getElementById('proxyUsername').value = parsed.username;
+            document.getElementById('proxyPassword').value = parsed.password;
+
+            const nameEl = document.getElementById('proxyName');
+            if (!nameEl.value.trim()) {
+                nameEl.value = `${parsed.protocol.toUpperCase()} ${parsed.host}:${parsed.port}`;
+            }
+            statusEl.textContent = 'Parsed ✓';
+            statusEl.style.color = 'var(--success)';
+        }
+
+        function toggleProxyPwdVisibility() {
+            const inp = document.getElementById('proxyPassword');
+            const btn = event.target;
+            if (inp.type === 'password') {
+                inp.type = 'text';
+                btn.textContent = 'Hide';
+            } else {
+                inp.type = 'password';
+                btn.textContent = 'Show';
+            }
+        }
+
+        function openProxyModal() {
+            editingProxyId = null;
+            document.getElementById('proxyModalTitle').textContent = 'Add Outbound Proxy';
+            document.getElementById('proxyForm').reset();
+            document.getElementById('proxyPasteStatus').textContent = '';
+            document.getElementById('proxyTestBanner').style.display = 'none';
+            document.getElementById('proxyModal').style.display = 'flex';
+            document.body.classList.add('modal-open');
+        }
+
+        function openEditProxyModal(p) {
+            editingProxyId = p.id;
+            document.getElementById('proxyModalTitle').textContent = 'Edit Outbound Proxy';
+            document.getElementById('proxyQuickPaste').value = '';
+            document.getElementById('proxyPasteStatus').textContent = '';
+            document.getElementById('proxyName').value = p.name || '';
+            document.getElementById('proxyProtocol').value = p.protocol || 'socks5';
+            document.getElementById('proxyHost').value = p.host || '';
+            document.getElementById('proxyPort').value = p.port || '';
+            document.getElementById('proxyUsername').value = p.username || '';
+            document.getElementById('proxyPassword').value = p.password || '';
+            document.getElementById('proxyTestBanner').style.display = 'none';
+            document.getElementById('proxyModal').style.display = 'flex';
+            document.body.classList.add('modal-open');
+        }
+
+        function closeProxyModal() {
+            document.getElementById('proxyModal').style.display = 'none';
+            document.body.classList.remove('modal-open');
+        }
+
+        function getModalPayload() {
+            return {
+                name: document.getElementById('proxyName').value.trim(),
+                protocol: document.getElementById('proxyProtocol').value,
+                host: document.getElementById('proxyHost').value.trim(),
+                port: document.getElementById('proxyPort').value.trim(),
+                username: document.getElementById('proxyUsername').value,
+                password: document.getElementById('proxyPassword').value,
+                is_active: true
+            };
+        }
+
+        async function testModalProxy() {
+            const btn = document.getElementById('btnTestModalProxy');
+            const banner = document.getElementById('proxyTestBanner');
+            btn.disabled = true;
+            btn.textContent = 'Testing...';
+            banner.style.display = 'none';
+
+            try {
+                const res = await fetch(`${BASE_PATH}/api/proxies/test`, {
+                    method: 'POST',
+                    headers: {
+                        'Content-Type': 'application/json',
+                        'X-CSRFToken': CSRF_TOKEN
+                    },
+                    body: JSON.stringify(getModalPayload())
+                });
+                const data = await res.json();
+                banner.style.display = 'block';
+                if (data.success) {
+                    banner.className = 'proxy-test-banner proxy-test-ok';
+                    banner.textContent = `Connected ✓ Exit IP: ${data.ip} (${data.country || ''} ${data.city || ''}) — ${data.latency_ms}ms`;
+                } else {
+                    banner.className = 'proxy-test-banner proxy-test-err';
+                    banner.textContent = `Failed: ${data.error || 'Connection error'}`;
+                }
+            } catch (e) {
+                banner.style.display = 'block';
+                banner.className = 'proxy-test-banner proxy-test-err';
+                banner.textContent = 'Failed to reach server.';
+            } finally {
+                btn.disabled = false;
+                btn.textContent = 'Test Proxy';
+            }
+        }
+
+        async function submitProxyForm(e) {
+            e.preventDefault();
+            const btn = document.getElementById('btnSaveProxy');
+            btn.disabled = true;
+            btn.textContent = 'Saving...';
+
+            const url = editingProxyId
+                ? `${BASE_PATH}/api/proxies/${editingProxyId}/edit`
+                : `${BASE_PATH}/api/proxies`;
+
+            try {
+                const res = await fetch(url, {
+                    method: 'POST',
+                    headers: {
+                        'Content-Type': 'application/json',
+                        'X-CSRFToken': CSRF_TOKEN
+                    },
+                    body: JSON.stringify(getModalPayload())
+                });
+                const data = await res.json();
+                if (data.success) {
+                    showToast(editingProxyId ? 'Proxy updated!' : 'Proxy added!', 'success');
+                    closeProxyModal();
+                    await refreshProxiesTable();
+                } else {
+                    showToast(data.error || 'Failed to save proxy.', 'error');
+                }
+            } catch (err) {
+                showToast('Connection error while saving proxy.', 'error');
+            } finally {
+                btn.disabled = false;
+                btn.textContent = 'Save Proxy';
+            }
+        }
+
+        async function testSavedProxy(proxyId) {
+            const healthCell = document.getElementById(`proxy-health-${proxyId}`);
+            const btn = document.getElementById(`proxy-test-btn-${proxyId}`);
+            if (btn) btn.disabled = true;
+            if (healthCell) healthCell.innerHTML = '<span class="sub-text">Testing...</span>';
+
+            try {
+                const res = await fetch(`${BASE_PATH}/api/proxies/${proxyId}/test`, {
+                    method: 'POST',
+                    headers: { 'X-CSRFToken': CSRF_TOKEN }
+                });
+                const data = await res.json();
+                if (data.success) {
+                    if (healthCell) healthCell.innerHTML = `<span class="badge badge-online">${escapeHtml(data.ip)} (${data.latency_ms}ms)</span>`;
+                    showToast(`Proxy healthy: ${data.ip} (${data.latency_ms}ms)`, 'success');
+                } else {
+                    if (healthCell) healthCell.innerHTML = `<span class="badge badge-danger" title="${escapeHtml(data.error || '')}">Failed</span>`;
+                    showToast(data.error || 'Proxy test failed.', 'error');
+                }
+            } catch (e) {
+                if (healthCell) healthCell.innerHTML = '<span class="badge badge-danger">Error</span>';
+                showToast('Failed to test proxy.', 'error');
+            } finally {
+                if (btn) btn.disabled = false;
+            }
+        }
+
+        async function toggleProxy(proxyId, checkbox) {
+            checkbox.disabled = true;
+            try {
+                const res = await fetch(`${BASE_PATH}/api/proxies/${proxyId}/toggle`, {
+                    method: 'POST',
+                    headers: { 'X-CSRFToken': CSRF_TOKEN }
+                });
+                const data = await res.json();
+                if (data.success) {
+                    const pill = document.getElementById(`proxy-status-${proxyId}`);
+                    if (pill) {
+                        pill.className = `status-pill ${data.is_active === 1 ? 'status-active' : 'status-disabled'}`;
+                        pill.textContent = data.is_active === 1 ? 'Active' : 'Disabled';
+                    }
+                    showToast(data.is_active === 1 ? 'Proxy enabled.' : 'Proxy disabled.', 'info');
+                } else {
+                    checkbox.checked = !checkbox.checked;
+                    showToast(data.error || 'Failed to toggle proxy.', 'error');
+                }
+            } catch (e) {
+                checkbox.checked = !checkbox.checked;
+                showToast('Connection error.', 'error');
+            } finally {
+                checkbox.disabled = false;
+            }
+        }
+
+        function confirmDeleteProxy(id, name) {
+            deletingProxyId = id;
+            document.getElementById('deleteProxyName').textContent = name;
+            document.getElementById('deleteProxyModal').style.display = 'flex';
+            document.body.classList.add('modal-open');
+        }
+
+        function closeDeleteProxyModal() {
+            document.getElementById('deleteProxyModal').style.display = 'none';
+            document.body.classList.remove('modal-open');
+        }
+
+        async function executeDeleteProxy() {
+            if (!deletingProxyId) return;
+            const btn = document.getElementById('btnConfirmDeleteProxy');
+            btn.disabled = true;
+            try {
+                const res = await fetch(`${BASE_PATH}/api/proxies/${deletingProxyId}/delete`, {
+                    method: 'POST',
+                    headers: { 'X-CSRFToken': CSRF_TOKEN }
+                });
+                const data = await res.json();
+                if (data.success) {
+                    showToast(data.message || 'Proxy deleted.', 'success');
+                    closeDeleteProxyModal();
+                    await refreshProxiesTable();
+                } else {
+                    showToast(data.error || 'Failed to delete proxy.', 'error');
+                }
+            } catch (e) {
+                showToast('Connection error.', 'error');
+            } finally {
+                btn.disabled = false;
+            }
+        }
+
+        async function installProxyEngine() {
+            const btn = document.getElementById('btnInstallEngine');
+            if (btn) {
+                btn.disabled = true;
+                btn.textContent = 'Installing...';
+            }
+            try {
+                const res = await fetch(`${BASE_PATH}/api/proxies/engine/install`, {
+                    method: 'POST',
+                    headers: { 'X-CSRFToken': CSRF_TOKEN }
+                });
+                const data = await res.json();
+                if (data.success) {
+                    showToast(data.message || 'Engine installed!', 'success');
+                    document.getElementById('engineStatusPill').className = 'status-pill status-active';
+                    document.getElementById('engineStatusText').textContent = 'Ready';
+                    document.getElementById('engineDetailTitle').textContent = 'Standby — Starts automatically when a proxied user connects';
+                    if (btn) btn.remove();
+                } else {
+                    showToast(data.message || 'Failed to install engine.', 'error');
+                    if (btn) {
+                        btn.disabled = false;
+                        btn.textContent = 'Install Engine';
+                    }
+                }
+            } catch (e) {
+                showToast('Connection error while installing engine.', 'error');
+                if (btn) {
+                    btn.disabled = false;
+                    btn.textContent = 'Install Engine';
+                }
+            }
+        }
+
+        async function refreshProxiesTable() {
+            const res = await fetch(`${BASE_PATH}/api/proxies`);
+            const data = await res.json();
+            if (!data.success) return;
+            const tbody = document.getElementById('proxiesTableBody');
+            if (!tbody) return;
+            if (!data.proxies.length) {
+                tbody.innerHTML = '<tr id="emptyProxiesRow"><td colspan="7" class="text-center empty-state">No proxies added yet. Click "Add Proxy" to add one.</td></tr>';
+                return;
+            }
+            tbody.innerHTML = data.proxies.map(p => {
+                let healthHtml = '<span class="sub-text">Untested</span>';
+                if (p.last_check_status === 'ok') {
+                    healthHtml = `<span class="badge badge-online">${escapeHtml(p.last_check_ip)} (${p.last_check_latency_ms}ms)</span>`;
+                } else if (p.last_check_status) {
+                    healthHtml = `<span class="badge badge-danger" title="${escapeHtml(p.last_check_status)}">Failed</span>`;
+                }
+                const pJson = escapeHtml(JSON.stringify(p));
+                return `
+                    <tr id="proxy-row-${p.id}">
+                        <td>
+                            <div class="user-cell">
+                                <div class="user-meta">
+                                    <span class="user-name">${escapeHtml(p.name)}</span>
+                                    ${p.has_auth ? '<span class="user-note">Auth enabled</span>' : ''}
+                                </div>
+                            </div>
+                        </td>
+                        <td><span class="proxy-proto-pill">${escapeHtml((p.protocol || 'socks5').toUpperCase())}</span></td>
+                        <td><span class="stat-mono">${escapeHtml(p.host)}:${p.port}</span></td>
+                        <td><span class="badge badge-neutral">${p.assigned_users || 0}</span></td>
+                        <td id="proxy-health-${p.id}">${healthHtml}</td>
+                        <td>
+                            <span id="proxy-status-${p.id}" class="status-pill ${p.is_active === 1 ? 'status-active' : 'status-disabled'}">
+                                ${p.is_active === 1 ? 'Active' : 'Disabled'}
+                            </span>
+                        </td>
+                        <td class="text-right">
+                            <div class="action-buttons">
+                                <label class="switch-toggle" title="Toggle Active Status">
+                                    <input type="checkbox" ${p.is_active === 1 ? 'checked' : ''} onchange="toggleProxy(${p.id}, this)">
+                                    <span class="switch-slider"></span>
+                                </label>
+                                <button type="button" class="btn-icon btn-info-user" id="proxy-test-btn-${p.id}" onclick="testSavedProxy(${p.id})" title="Test Proxy">
+                                    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                                        <polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/>
+                                    </svg>
+                                </button>
+                                <button type="button" class="btn-icon btn-edit-user" onclick='openEditProxyModal(${pJson})' title="Edit Proxy">
+                                    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                                        <path d="M17 3a2.828 2.828 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5L17 3z"/>
+                                    </svg>
+                                </button>
+                                <button type="button" class="btn-icon text-danger" onclick="confirmDeleteProxy(${p.id}, ${escapeHtml(JSON.stringify(p.name))})" title="Delete Proxy">
+                                    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                                        <polyline points="3 6 5 6 21 6"/>
+                                        <path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/>
+                                    </svg>
+                                </button>
+                            </div>
+                        </td>
+                    </tr>
+                `;
+            }).join('');
+        }
+
+        window.addEventListener('click', function(e) {
+            if (e.target === document.getElementById('proxyModal')) closeProxyModal();
+            if (e.target === document.getElementById('deleteProxyModal')) closeDeleteProxyModal();
+        });
+    </script>
+</body>
+</html>

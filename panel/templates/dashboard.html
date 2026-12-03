@@ -41,6 +41,13 @@
                         <span id="ghStarsCount">--</span>
                     </span>
                 </a>
+                <a href="{{ url_for('proxies_page') }}" class="btn btn-secondary btn-icon" title="Outbound Proxies" aria-label="Outbound Proxies">
+                    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                        <circle cx="12" cy="12" r="10"/>
+                        <line x1="2" y1="12" x2="22" y2="12"/>
+                        <path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"/>
+                    </svg>
+                </a>
                 <a href="{{ url_for('settings') }}" class="btn btn-secondary btn-icon settings-nav-btn" title="Settings" aria-label="Settings">
                     <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
                         <circle cx="12" cy="12" r="3"/>
@@ -271,6 +278,7 @@
                         </thead>
                         <tbody id="usersTableBody">
                             {% for u in users %}
+                            {% set u_fmt = users_formatted[loop.index0] if users_formatted and loop.index0 < users_formatted|length else None %}
                             {% set is_online = (u.is_active == 1) and (u.username in online) %}
                             {% set online_data = online.get(u.username, {}) if is_online else {} %}
                             <tr id="user-row-{{ u.id }}" class="user-table-row" data-username="{{ u.username | lower }}" data-note="{{ (u.note or '') | lower }}">
@@ -279,6 +287,9 @@
                                         <div class="user-meta">
                                             <span class="user-name">{{ u.username }}</span>
                                             {% if u.note %}<span class="user-note">{{ u.note }}</span>{% endif %}
+                                            {% if u_fmt and u_fmt.proxy_name %}
+                                                <span class="proxy-badge" title="Routed via Outbound Proxy">Proxy: {{ u_fmt.proxy_name }}</span>
+                                            {% endif %}
                                         </div>
                                     </div>
                                 </td>
@@ -341,6 +352,7 @@
                                             data-remaining-days="{{ u.expire_date | get_remaining_days }}"
                                             data-note="{{ u.note or '' }}"
                                             data-max-devices="{{ u.max_devices or 10 }}"
+                                            data-proxy-id="{{ u.proxy_id or '' }}"
                                             onclick="openEditModal(this)" title="Edit User">
                                             <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
                                                 <path d="M17 3a2.828 2.828 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5L17 3z"/>
@@ -461,6 +473,15 @@
                                 <label>Note / Owner</label>
                                 <input type="text" name="note" placeholder="e.g. iPhone John">
                             </div>
+                        </div>
+                        <div class="form-group">
+                            <label for="addProxyId">Outbound Proxy (Optional)</label>
+                            <select id="addProxyId" name="proxy_id" class="form-select">
+                                <option value="">Direct (Server IP)</option>
+                                {% for p in proxies %}
+                                <option value="{{ p.id }}">{{ p.name }} ({{ p.protocol | upper }} — {{ p.host }}:{{ p.port }}){% if p.is_active != 1 %} [Disabled]{% endif %}</option>
+                                {% endfor %}
+                            </select>
                         </div>
                     </div>
                     <div class="modal-footer">
@@ -637,6 +658,15 @@
                                 <input type="text" id="editNote" name="note">
                             </div>
                         </div>
+                        <div class="form-group">
+                            <label for="editProxyId">Outbound Proxy</label>
+                            <select id="editProxyId" name="proxy_id" class="form-select">
+                                <option value="">Direct (Server IP)</option>
+                                {% for p in proxies %}
+                                <option value="{{ p.id }}">{{ p.name }} ({{ p.protocol | upper }} — {{ p.host }}:{{ p.port }}){% if p.is_active != 1 %} [Disabled]{% endif %}</option>
+                                {% endfor %}
+                            </select>
+                        </div>
                     </div>
                     <div class="modal-footer">
                         <button type="button" class="btn btn-secondary" onclick="closeEditModal()">Cancel</button>
@@ -795,6 +825,13 @@
                         <div class="info-row">
                             <span class="info-label">Device Limit</span>
                             <span class="info-value" id="infoDeviceLimitVal">--</span>
+                        </div>
+                        <div class="info-row">
+                            <span class="info-label">Outbound Route</span>
+                            <div class="conn-val-wrap" style="gap: 0.5rem;">
+                                <span class="info-value" id="infoProxyVal">Direct (Server IP)</span>
+                                <button type="button" class="btn-text-action" id="btnQuickRemoveProxy" style="display: none; color: var(--danger);" onclick="removeUserProxy()">Remove Proxy</button>
+                            </div>
                         </div>
                         <div class="info-row">
                             <span class="info-label">Created At</span>
@@ -1159,7 +1196,7 @@
         }
 
         let currentEditUserId = null;
-        function openEditModal(target, username, maxTraffic, remainingDays, note, maxDevices) {
+        function openEditModal(target, username, maxTraffic, remainingDays, note, maxDevices, proxyId) {
             let id = target;
             if (typeof target === 'object' && target !== null && target.dataset) {
                 id = target.dataset.id;
@@ -1168,6 +1205,7 @@
                 remainingDays = target.dataset.remainingDays;
                 note = target.dataset.note;
                 maxDevices = target.dataset.maxDevices;
+                proxyId = target.dataset.proxyId;
             }
             currentEditUserId = id;
             document.getElementById('editModalUsername').innerText = username || '';
@@ -1181,6 +1219,10 @@
                 devInp.value = (maxDevices && parseInt(maxDevices) > 0) ? Math.max(1, Math.min(10, parseInt(maxDevices))) : 10;
             }
             document.getElementById('editNote').value = note || '';
+            const proxySel = document.getElementById('editProxyId');
+            if (proxySel) {
+                proxySel.value = proxyId ? String(proxyId) : '';
+            }
             clearAllErrors('#editUserForm');
 
             document.getElementById('editFormView').style.display = 'flex';
@@ -1374,6 +1416,18 @@
             if (expVal) {
                 expVal.innerText = u.expire_date ? `${u.time_remaining} (${u.expire_date.substring(0, 10)})` : '∞ Lifetime';
             }
+            const infoProxyVal = document.getElementById('infoProxyVal');
+            const btnQuickRemoveProxy = document.getElementById('btnQuickRemoveProxy');
+            if (infoProxyVal) {
+                if (u.proxy_id && u.proxy_name) {
+                    infoProxyVal.innerHTML = `<span class="proxy-badge">Proxy: ${escapeHtml(u.proxy_name)}</span>`;
+                    if (btnQuickRemoveProxy) btnQuickRemoveProxy.style.display = 'inline-block';
+                } else {
+                    infoProxyVal.innerText = 'Direct (Server IP)';
+                    if (btnQuickRemoveProxy) btnQuickRemoveProxy.style.display = 'none';
+                }
+            }
+            }
             if (devLimVal) {
                 devLimVal.innerText = `${maxDev} simultaneous devices`;
             }
@@ -1426,6 +1480,40 @@
             document.body.classList.remove('modal-open');
         }
 
+        async function removeUserProxy() {
+            if (!activeInfoUserId) return;
+            const btn = document.getElementById('btnQuickRemoveProxy');
+            if (btn) btn.disabled = true;
+            try {
+                const res = await fetch(`${BASE_PATH}/user/${activeInfoUserId}/proxy`, {
+                    method: 'POST',
+                    headers: {
+                        'Content-Type': 'application/json',
+                        'X-CSRFToken': CSRF_TOKEN
+                    },
+                    body: JSON.stringify({ proxy_id: '' })
+                });
+                const data = await res.json();
+                if (data.success) {
+                    showToast(data.message || 'Proxy removed.', 'success');
+                    const infoProxyVal = document.getElementById('infoProxyVal');
+                    if (infoProxyVal) infoProxyVal.innerText = 'Direct (Server IP)';
+                    if (btn) btn.style.display = 'none';
+                    if (activeInfoUserData) {
+                        activeInfoUserData.proxy_id = null;
+                        activeInfoUserData.proxy_name = '';
+                    }
+                    fetchUsers(false);
+                } else {
+                    showToast(data.error || 'Failed to remove proxy.', 'error');
+                }
+            } catch (e) {
+                showToast('Connection error.', 'error');
+            } finally {
+                if (btn) btn.disabled = false;
+            }
+        }
+
         function onInfoModalEditClick() {
             if (!activeInfoUserId) return;
             const targetUser = activeInfoUserData || currentUsers.find(u => String(u.id) === String(activeInfoUserId));
@@ -1437,7 +1525,8 @@
                     targetUser.max_traffic_gb || '',
                     targetUser.remaining_days !== undefined ? targetUser.remaining_days : '',
                     targetUser.note || '',
-                    targetUser.max_devices || 10
+                    targetUser.max_devices || 10,
+                    targetUser.proxy_id || ''
                 );
             }
         }
@@ -1829,6 +1918,7 @@
                         <div class="user-meta">
                             <span class="user-name">${escapeHtml(u.username)}</span>
                             ${u.note ? `<span class="user-note">${escapeHtml(u.note)}</span>` : ''}
+                            ${u.proxy_name ? `<span class="proxy-badge" title="Routed via Outbound Proxy">Proxy: ${escapeHtml(u.proxy_name)}</span>` : ''}
                         </div>
                     </div>
                 </td>
@@ -1871,6 +1961,7 @@
                             data-remaining-days="${u.remaining_days !== undefined ? u.remaining_days : ''}"
                             data-note="${escapeHtml(u.note || '')}"
                             data-max-devices="${maxDev}"
+                            data-proxy-id="${u.proxy_id || ''}"
                             onclick="openEditModal(this)" title="Edit User">
                             <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
                                 <path d="M17 3a2.828 2.828 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5L17 3z"/>

@@ -18,7 +18,10 @@ import tempfile
 import hashlib
 import hmac
 from functools import wraps
-from urllib.parse import quote
+from urllib.parse import quote, unquote, urlparse
+import ipaddress
+import platform
+import tarfile
 import urllib.request
 from flask import Flask, render_template, request, redirect, url_for, session, flash, jsonify, Response, stream_with_context, send_file, abort, has_request_context
 from werkzeug.security import generate_password_hash, check_password_hash
@@ -28,12 +31,20 @@ from flask_limiter.util import get_remote_address
 from flask_limiter.errors import RateLimitExceeded
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+INSTALL_DIR = os.path.dirname(BASE_DIR)
 DB_PATH = os.environ.get("DB_PATH", "/etc/strongswan-panel/panel.db")
 SECRETS_PATH = os.environ.get("SECRETS_PATH", "/etc/ipsec.secrets")
 SECRET_KEY_PATH = os.environ.get("SECRET_KEY_PATH", "/etc/strongswan-panel/secret.key")
 CONFIG_DIR = os.path.dirname(DB_PATH) or "/etc/strongswan-panel"
 SERVER_DOMAIN = os.environ.get("SERVER_DOMAIN", "vpn.example.com")
 PANEL_PORT = int(os.environ.get("PANEL_PORT", 8000))
+
+SING_BOX_VERSION = "1.11.4"
+SING_BOX_BIN = os.environ.get("IKE_SING_BOX_BIN", os.path.join(INSTALL_DIR, "bin", "sing-box"))
+PROXY_ENGINE_CONFIG_PATH = os.path.join(CONFIG_DIR, "proxy-engine.json")
+PROXY_TUN_IFACE = "ike-proxy0"
+PROXY_ROUTE_TABLE = "100"
+PROXY_RULE_PREF = "1000"
 
 def generate_random_pwd(length=8):
     alphabet = string.ascii_letters + string.digits
@@ -1085,6 +1096,29 @@ def init_db():
         except Exception:
             pass
 
+        try:
+            cursor.execute("ALTER TABLE users ADD COLUMN proxy_id INTEGER DEFAULT NULL")
+        except Exception:
+            pass
+
+        cursor.execute("""
+        CREATE TABLE IF NOT EXISTS proxies (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            name TEXT NOT NULL,
+            protocol TEXT NOT NULL DEFAULT 'socks5',
+            host TEXT NOT NULL,
+            port INTEGER NOT NULL,
+            username TEXT DEFAULT '',
+            password TEXT DEFAULT '',
+            is_active INTEGER DEFAULT 1,
+            last_check_status TEXT DEFAULT '',
+            last_check_ip TEXT DEFAULT '',
+            last_check_latency_ms INTEGER DEFAULT 0,
+            last_check_at TEXT,
+            created_at TEXT NOT NULL
+        )
+        """)
+
         cursor.execute("""
         CREATE TABLE IF NOT EXISTS traffic_accounting (
             username TEXT NOT NULL,
@@ -1616,6 +1650,452 @@ last_seen_child_bytes = {}
 accounting_state_loaded = False
 accounting_startup_pending = True
 
+def _curl_escape(val):
+    s = str(val or "").replace("\r", "").replace("\n", "").replace("\0", "")
+    return s.replace("\\", "\\\\").replace('"', '\\"')
+
+def parse_proxy_input(raw_str, default_protocol="socks5"):
+    raw = str(raw_str or "").strip()
+    if not raw:
+        return None, "Proxy string cannot be empty."
+    if any(c in raw for c in ("\r", "\n", "\0")):
+        return None, "Proxy string contains invalid control characters."
+
+    default_proto = (default_protocol or "socks5").strip().lower()
+    if default_proto not in ("socks5", "http"):
+        default_proto = "socks5"
+
+    protocol = default_proto
+    host = ""
+    port = None
+    username = ""
+    password = ""
+
+    if "://" in raw:
+        try:
+            parsed = urlparse(raw)
+        except Exception:
+            return None, "Invalid proxy URL format."
+        scheme = (parsed.scheme or "").lower()
+        if scheme in ("socks", "socks5", "socks5h"):
+            protocol = "socks5"
+        elif scheme in ("http", "https"):
+            protocol = "http"
+        else:
+            return None, f"Unsupported proxy protocol '{scheme}'. Use socks5 or http."
+        host = (parsed.hostname or "").strip()
+        try:
+            port = parsed.port
+        except ValueError:
+            return None, "Invalid port number in proxy URL."
+        username = unquote(parsed.username or "")
+        password = unquote(parsed.password or "")
+    elif "@" in raw:
+        auth_part, addr_part = raw.rsplit("@", 1)
+        if ":" not in addr_part:
+            return None, "Missing port in host:port."
+        host_part, port_str = addr_part.rsplit(":", 1)
+        host = host_part.strip().strip("[]")
+        try:
+            port = int(port_str.strip())
+        except ValueError:
+            return None, "Invalid port number."
+        if ":" in auth_part:
+            u_raw, p_raw = auth_part.split(":", 1)
+        else:
+            u_raw, p_raw = auth_part, ""
+        username = unquote(u_raw)
+        password = unquote(p_raw)
+    else:
+        parts = raw.split(":")
+        if len(parts) == 2:
+            host = parts[0].strip()
+            try:
+                port = int(parts[1].strip())
+            except ValueError:
+                return None, "Invalid port number."
+        elif len(parts) == 4:
+            host = parts[0].strip()
+            try:
+                port = int(parts[1].strip())
+            except ValueError:
+                return None, "Invalid port number."
+            username = parts[2]
+            password = parts[3]
+        else:
+            return None, "Invalid proxy format. Use socks5://user:pass@host:port, user:pass@host:port, host:port:user:pass, or host:port."
+
+    host = host.strip().strip("[]")
+    if not host or len(host) > 253 or any(c.isspace() for c in host) or not re.match(r"^[a-zA-Z0-9._:-]+$", host):
+        return None, "Invalid proxy host."
+    if port is None or port < 1 or port > 65535:
+        return None, "Proxy port must be between 1 and 65535."
+
+    username = str(username or "").replace("\r", "").replace("\n", "").replace("\0", "")[:512]
+    password = str(password or "").replace("\r", "").replace("\n", "").replace("\0", "")[:512]
+
+    return {
+        "protocol": protocol,
+        "host": host,
+        "port": int(port),
+        "username": username,
+        "password": password
+    }, None
+
+def test_proxy_connection(protocol, host, port, username="", password="", timeout=12):
+    proto = (protocol or "socks5").strip().lower()
+    if proto not in ("socks5", "http"):
+        return {"success": False, "error": f"Unsupported protocol: {proto}"}
+    host_clean = str(host or "").strip().strip("[]")
+    try:
+        port_int = int(port)
+    except (TypeError, ValueError):
+        return {"success": False, "error": "Invalid port."}
+    if not host_clean or port_int < 1 or port_int > 65535:
+        return {"success": False, "error": "Invalid host or port."}
+
+    scheme = "socks5h" if proto == "socks5" else "http"
+    cfg_lines = [f'proxy = "{scheme}://{_curl_escape(host_clean)}:{port_int}"']
+    if username or password:
+        cfg_lines.append(f'proxy-user = "{_curl_escape(username)}:{_curl_escape(password)}"')
+    cfg_payload = "\n".join(cfg_lines) + "\n"
+
+    try:
+        res = subprocess.run(
+            [
+                "curl", "-sS", "--max-time", str(timeout),
+                "-K", "-",
+                "-w", "\nHTTP_CODE:%{http_code}\nTIME_TOTAL:%{time_total}\n",
+                "https://ipinfo.io/json"
+            ],
+            input=cfg_payload,
+            capture_output=True,
+            text=True,
+            timeout=timeout + 3
+        )
+    except subprocess.TimeoutExpired:
+        return {"success": False, "error": f"Connection timed out after {timeout}s."}
+    except Exception as e:
+        return {"success": False, "error": f"Test failed: {e}"}
+
+    out = res.stdout or ""
+    err = (res.stderr or "").strip()
+    http_code = 0
+    time_total = 0.0
+    m_code = re.search(r"HTTP_CODE:(\d+)", out)
+    if m_code:
+        http_code = int(m_code.group(1))
+    m_time = re.search(r"TIME_TOTAL:([0-9.]+)", out)
+    if m_time:
+        try:
+            time_total = float(m_time.group(1))
+        except ValueError:
+            time_total = 0.0
+
+    latency_ms = max(1, int(round(time_total * 1000))) if time_total > 0 else 0
+    body = re.sub(r"\nHTTP_CODE:\d+\nTIME_TOTAL:[0-9.]+\s*$", "", out).strip()
+
+    if res.returncode == 0 and http_code == 200:
+        try:
+            info = json.loads(body)
+        except Exception:
+            info = {}
+        exit_ip = str(info.get("ip", "")).strip()
+        if not exit_ip:
+            return {"success": False, "error": "Proxy returned HTTP 200 but no IP info."}
+        return {
+            "success": True,
+            "ip": exit_ip,
+            "city": str(info.get("city", "")),
+            "region": str(info.get("region", "")),
+            "country": str(info.get("country", "")),
+            "org": str(info.get("org", "")),
+            "latency_ms": latency_ms
+        }
+
+    err_msg = err.splitlines()[-1] if err else f"HTTP {http_code}"
+    return {"success": False, "error": err_msg[:220]}
+
+def build_sing_box_config(active_proxies, vip_proxy_map):
+    vips_by_proxy = {}
+    for vip, pid in vip_proxy_map.items():
+        vips_by_proxy.setdefault(pid, []).append(vip)
+
+    outbounds = [{"type": "direct", "tag": "direct"}]
+    rules = [
+        {"action": "sniff"},
+        {"port": [53], "outbound": "direct"},
+        {"protocol": "dns", "outbound": "direct"},
+        {"protocol": "quic", "action": "reject"}
+    ]
+
+    for pid in sorted(vips_by_proxy.keys()):
+        p = active_proxies[pid]
+        proto = (p["protocol"] or "socks5").lower()
+        if proto == "socks5":
+            ob = {
+                "type": "socks",
+                "tag": f"proxy_{pid}",
+                "server": p["host"],
+                "server_port": int(p["port"]),
+                "version": "5"
+            }
+        else:
+            ob = {
+                "type": "http",
+                "tag": f"proxy_{pid}",
+                "server": p["host"],
+                "server_port": int(p["port"])
+            }
+        if p.get("username"):
+            ob["username"] = p["username"]
+        if p.get("password"):
+            ob["password"] = p["password"]
+        outbounds.append(ob)
+
+        rules.append({
+            "source_ip_cidr": [f"{vip}/32" for vip in sorted(vips_by_proxy[pid])],
+            "outbound": f"proxy_{pid}"
+        })
+
+    return {
+        "log": {"level": "warn", "timestamp": True},
+        "inbounds": [
+            {
+                "type": "tun",
+                "tag": "ike-tun-in",
+                "interface_name": PROXY_TUN_IFACE,
+                "address": ["10.99.0.1/30"],
+                "mtu": 1360,
+                "auto_route": False,
+                "stack": "gvisor"
+            }
+        ],
+        "outbounds": outbounds,
+        "route": {
+            "final": "direct",
+            "rules": rules
+        }
+    }
+
+proxy_engine_lock = threading.Lock()
+sing_box_proc = None
+last_proxy_routing_state = None
+sing_box_missing_warned = False
+
+def _list_proxy_ip_rules():
+    vips = set()
+    try:
+        res = subprocess.run(["ip", "-4", "rule", "show"], capture_output=True, text=True, timeout=3)
+        if res.returncode == 0:
+            for line in res.stdout.splitlines():
+                if f"lookup {PROXY_ROUTE_TABLE}" in line:
+                    m = re.search(r"from\s+(\d+\.\d+\.\d+\.\d+)\b", line)
+                    if m:
+                        vips.add(m.group(1))
+    except Exception:
+        pass
+    return vips
+
+def _clear_all_proxy_ip_rules():
+    for vip in _list_proxy_ip_rules():
+        try:
+            subprocess.run(["ip", "-4", "rule", "del", "from", f"{vip}/32", "table", PROXY_ROUTE_TABLE, "pref", PROXY_RULE_PREF], capture_output=True, timeout=3)
+        except Exception:
+            pass
+
+def _stop_sing_box_proc():
+    global sing_box_proc
+    if sing_box_proc is not None:
+        try:
+            if sing_box_proc.poll() is None:
+                sing_box_proc.terminate()
+                try:
+                    sing_box_proc.wait(timeout=3)
+                except subprocess.TimeoutExpired:
+                    sing_box_proc.kill()
+                    sing_box_proc.wait(timeout=2)
+        except Exception:
+            pass
+        sing_box_proc = None
+
+def cleanup_proxy_routing():
+    global last_proxy_routing_state
+    with proxy_engine_lock:
+        _clear_all_proxy_ip_rules()
+        _stop_sing_box_proc()
+        last_proxy_routing_state = None
+
+def get_proxy_engine_status():
+    installed = os.path.isfile(SING_BOX_BIN) and os.access(SING_BOX_BIN, os.X_OK)
+    running = False
+    try:
+        res = subprocess.run(["ip", "link", "show", PROXY_TUN_IFACE], capture_output=True, timeout=2)
+        running = (res.returncode == 0)
+    except Exception:
+        running = False
+    routed_vips = len(_list_proxy_ip_rules())
+    return {
+        "installed": installed,
+        "bin_path": SING_BOX_BIN,
+        "version": SING_BOX_VERSION,
+        "running": running,
+        "routed_vips": routed_vips
+    }
+
+def install_sing_box_binary():
+    arch = platform.machine().lower()
+    if arch in ("x86_64", "amd64"):
+        sb_arch = "amd64"
+    elif arch in ("aarch64", "arm64"):
+        sb_arch = "arm64"
+    else:
+        return False, f"Unsupported CPU architecture: {arch}"
+
+    url = f"https://github.com/SagerNet/sing-box/releases/download/v{SING_BOX_VERSION}/sing-box-{SING_BOX_VERSION}-linux-{sb_arch}.tar.gz"
+    bin_dir = os.path.dirname(SING_BOX_BIN)
+    os.makedirs(bin_dir, exist_ok=True)
+    tmp_tgz = None
+    tmp_bin = None
+    try:
+        with tempfile.NamedTemporaryFile(suffix=".tar.gz", delete=False) as tf:
+            tmp_tgz = tf.name
+        req = urllib.request.Request(url, headers={"User-Agent": f"IKE-UI/{APP_VERSION}"})
+        with urllib.request.urlopen(req, timeout=45) as resp, open(tmp_tgz, "wb") as out_f:
+            shutil.copyfileobj(resp, out_f)
+
+        with tarfile.open(tmp_tgz, "r:gz") as tar:
+            member = None
+            for m in tar.getmembers():
+                if m.isfile() and os.path.basename(m.name) == "sing-box":
+                    member = m
+                    break
+            if not member:
+                return False, "sing-box binary not found inside archive."
+            with tar.extractfile(member) as src_f:
+                with tempfile.NamedTemporaryFile(dir=bin_dir, prefix="sing-box.tmp.", delete=False) as bf:
+                    tmp_bin = bf.name
+                    shutil.copyfileobj(src_f, bf)
+        os.chmod(tmp_bin, 0o755)
+        os.replace(tmp_bin, SING_BOX_BIN)
+        tmp_bin = None
+        return True, f"sing-box v{SING_BOX_VERSION} installed."
+    except Exception as e:
+        return False, f"Failed to install sing-box: {e}"
+    finally:
+        for p in (tmp_tgz, tmp_bin):
+            if p and os.path.exists(p):
+                try:
+                    os.remove(p)
+                except Exception:
+                    pass
+
+def reconcile_proxy_routing(online, users_rows, proxies_by_id):
+    global sing_box_proc, last_proxy_routing_state, sing_box_missing_warned
+
+    vip_proxy_map = {}
+    relevant_proxies = {}
+    for u in users_rows:
+        is_act = 1 if u["is_active"] is None else int(u["is_active"])
+        if is_act != 1:
+            continue
+        pid = u["proxy_id"] if "proxy_id" in u.keys() else None
+        if not pid or pid not in proxies_by_id:
+            continue
+        p = proxies_by_id[pid]
+        if int(p.get("is_active", 1) or 0) != 1:
+            continue
+        uname = u["username"]
+        u_online = online.get(uname)
+        if not u_online:
+            continue
+        for raw_vip in (u_online.get("vips") or []):
+            try:
+                ip_obj = ipaddress.IPv4Address(str(raw_vip).strip())
+            except Exception:
+                continue
+            vip_str = str(ip_obj)
+            vip_proxy_map[vip_str] = pid
+            relevant_proxies[pid] = p
+
+    with proxy_engine_lock:
+        if not vip_proxy_map:
+            if last_proxy_routing_state is not None or (sing_box_proc is not None and sing_box_proc.poll() is None):
+                _clear_all_proxy_ip_rules()
+                _stop_sing_box_proc()
+                last_proxy_routing_state = None
+            return
+
+        if not (os.path.isfile(SING_BOX_BIN) and os.access(SING_BOX_BIN, os.X_OK)):
+            if not sing_box_missing_warned:
+                print(f"[!] Proxy routing skipped: sing-box binary not found at {SING_BOX_BIN}", file=sys.stderr)
+                sing_box_missing_warned = True
+            return
+        sing_box_missing_warned = False
+
+        proxies_sig = tuple(
+            (pid, relevant_proxies[pid]["protocol"], relevant_proxies[pid]["host"], int(relevant_proxies[pid]["port"]),
+             relevant_proxies[pid].get("username", ""), relevant_proxies[pid].get("password", ""))
+            for pid in sorted(relevant_proxies.keys())
+        )
+        vips_sig = tuple(sorted(vip_proxy_map.items()))
+        new_state = (proxies_sig, vips_sig)
+        proc_alive = sing_box_proc is not None and sing_box_proc.poll() is None
+
+        if new_state == last_proxy_routing_state and proc_alive:
+            return
+
+        if proxies_sig != (last_proxy_routing_state[0] if last_proxy_routing_state else None) or not proc_alive or vips_sig != (last_proxy_routing_state[1] if last_proxy_routing_state else None):
+            cfg = build_sing_box_config(relevant_proxies, vip_proxy_map)
+            cfg_dir = os.path.dirname(PROXY_ENGINE_CONFIG_PATH)
+            os.makedirs(cfg_dir, exist_ok=True)
+            tmp_cfg = PROXY_ENGINE_CONFIG_PATH + ".tmp"
+            with open(tmp_cfg, "w") as f:
+                json.dump(cfg, f, indent=2)
+            os.chmod(tmp_cfg, 0o600)
+            os.replace(tmp_cfg, PROXY_ENGINE_CONFIG_PATH)
+
+            _stop_sing_box_proc()
+            sing_box_proc = subprocess.Popen(
+                [SING_BOX_BIN, "run", "-c", PROXY_ENGINE_CONFIG_PATH],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.PIPE
+            )
+
+            tun_ready = False
+            for _ in range(30):
+                if sing_box_proc.poll() is not None:
+                    break
+                chk = subprocess.run(["ip", "link", "show", PROXY_TUN_IFACE], capture_output=True, timeout=2)
+                if chk.returncode == 0:
+                    tun_ready = True
+                    break
+                time.sleep(0.1)
+
+            if not tun_ready:
+                err_txt = ""
+                if sing_box_proc.poll() is not None and sing_box_proc.stderr:
+                    try:
+                        err_txt = sing_box_proc.stderr.read().decode("utf-8", errors="ignore").strip()
+                    except Exception:
+                        pass
+                print(f"[!] sing-box failed to bring up {PROXY_TUN_IFACE}: {err_txt[:300]}", file=sys.stderr)
+                _clear_all_proxy_ip_rules()
+                _stop_sing_box_proc()
+                last_proxy_routing_state = None
+                return
+
+            subprocess.run(["ip", "route", "replace", "default", "dev", PROXY_TUN_IFACE, "table", PROXY_ROUTE_TABLE], capture_output=True, timeout=3)
+
+        desired_vips = set(vip_proxy_map.keys())
+        existing_vips = _list_proxy_ip_rules()
+        for stale_vip in existing_vips - desired_vips:
+            subprocess.run(["ip", "-4", "rule", "del", "from", f"{stale_vip}/32", "table", PROXY_ROUTE_TABLE, "pref", PROXY_RULE_PREF], capture_output=True, timeout=3)
+        for missing_vip in desired_vips - existing_vips:
+            subprocess.run(["ip", "-4", "rule", "add", "from", f"{missing_vip}/32", "table", PROXY_ROUTE_TABLE, "pref", PROXY_RULE_PREF], capture_output=True, timeout=3)
+
+        last_proxy_routing_state = new_state
+
 def accounting_daemon():
     global last_seen_child_bytes, accounting_state_loaded, accounting_startup_pending
     last_api_daemon_prune_time = 0
@@ -1727,8 +2207,10 @@ def accounting_daemon():
             last_seen_child_bytes.update(current_state)
             accounting_startup_pending = False
 
-            cursor.execute("SELECT id, username, max_traffic_gb, used_traffic_bytes, expire_date, is_active, max_devices FROM users")
+            cursor.execute("SELECT id, username, max_traffic_gb, used_traffic_bytes, expire_date, is_active, max_devices, proxy_id FROM users")
             users = cursor.fetchall()
+            cursor.execute("SELECT id, name, protocol, host, port, username, password, is_active FROM proxies")
+            proxies_by_id = {row["id"]: dict(row) for row in cursor.fetchall()}
 
             should_resync = False
             for u in users:
@@ -1767,11 +2249,18 @@ def accounting_daemon():
             if should_resync:
                 sync_ipsec_secrets()
 
+            try:
+                reconcile_proxy_routing(online, users, proxies_by_id)
+            except Exception as pe:
+                print(f"[!] Proxy routing reconcile error: {pe}", file=sys.stderr)
+
         except Exception as e:
             print(f"[!] Daemon exception: {e}", file=sys.stderr)
 
         if shutdown_event.wait(2):
             break
+
+    cleanup_proxy_routing()
 
 daemon_lock_handle = None
 
@@ -2078,7 +2567,21 @@ def logout():
     session.clear()
     return redirect(url_for("login"))
 
-def format_user_payload(u, online):
+def get_proxies_map(cursor=None):
+    own_conn = None
+    try:
+        if cursor is None:
+            own_conn = get_db()
+            cursor = own_conn.cursor()
+        cursor.execute("SELECT id, name, protocol, host, port, is_active FROM proxies ORDER BY id DESC")
+        return {row["id"]: dict(row) for row in cursor.fetchall()}
+    except Exception:
+        return {}
+    finally:
+        if own_conn is not None:
+            own_conn.close()
+
+def format_user_payload(u, online, proxies_map=None):
     uname = u.get("username") if isinstance(u, dict) else u["username"]
     is_act = u.get("is_active") if isinstance(u, dict) else u["is_active"]
     is_act = 1 if is_act is None else int(is_act)
@@ -2170,6 +2673,15 @@ def format_user_payload(u, online):
             "devices": devices
         }
 
+    proxy_id = u.get("proxy_id") if isinstance(u, dict) else (u["proxy_id"] if "proxy_id" in u.keys() else None)
+    try:
+        proxy_id = int(proxy_id) if proxy_id is not None and str(proxy_id).strip() != "" else None
+    except (TypeError, ValueError):
+        proxy_id = None
+    proxy_info = (proxies_map or {}).get(proxy_id) if proxy_id else None
+    proxy_name = proxy_info["name"] if proxy_info else ""
+    proxy_active = bool(int(proxy_info.get("is_active", 0) or 0) == 1) if proxy_info else False
+
     return {
         "id": u_id,
         "username": uname,
@@ -2190,6 +2702,9 @@ def format_user_payload(u, online):
         "is_active": is_act,
         "max_devices": max_dev,
         "note": note,
+        "proxy_id": proxy_id,
+        "proxy_name": proxy_name,
+        "proxy_active": proxy_active,
         "portal_url": f"{get_public_base_url()}/sub?u={quote(str(uname))}",
         "live_net": live_net
     }
@@ -2202,12 +2717,13 @@ def get_user_info_api(user_id):
         cursor = conn.cursor()
         cursor.execute("SELECT * FROM users WHERE id = ?", (user_id,))
         row = cursor.fetchone()
+        proxies_map = get_proxies_map(cursor)
         conn.close()
         if not row:
             return jsonify({"success": False, "error": "User not found"}), 404
 
         online = get_online_users()
-        user_data = format_user_payload(dict(row), online)
+        user_data = format_user_payload(dict(row), online, proxies_map)
         return jsonify({"success": True, "user": user_data})
     except Exception as e:
         return jsonify({"success": False, "error": str(e)}), 500
@@ -2436,6 +2952,7 @@ def dashboard():
 
         cursor.execute("SELECT * FROM users ORDER BY id DESC LIMIT 10")
         initial_users = cursor.fetchall()
+        proxies_map = get_proxies_map(cursor)
         conn.close()
     except Exception as e:
         total_users = 0
@@ -2443,6 +2960,7 @@ def dashboard():
         total_traffic_bytes = 0
         all_time_traffic_bytes = 0
         initial_users = []
+        proxies_map = {}
         print(f"[!] Error fetching dashboard data: {e}", file=sys.stderr)
 
     online = get_online_users()
@@ -2461,13 +2979,15 @@ def dashboard():
             online_count = len(online)
 
     sys_metrics = get_system_metrics()
-    users_formatted = [format_user_payload(dict(u), online) for u in initial_users]
+    users_formatted = [format_user_payload(dict(u), online, proxies_map) for u in initial_users]
+    proxies_list = list(proxies_map.values())
     safe_users_json = json.dumps(users_formatted).replace("<", "\\u003c").replace(">", "\\u003e").replace("&", "\\u0026")
 
     return render_template("dashboard.html",
                            users=initial_users,
                            users_formatted=users_formatted,
                            users_json=safe_users_json,
+                           proxies=proxies_list,
                            online=online,
                            total_users=total_users,
                            active_users=active_users,
@@ -2560,9 +3080,10 @@ def get_users_api():
 
         cursor.execute(query_sql, full_params)
         rows = cursor.fetchall()
+        proxies_map = get_proxies_map(cursor)
         conn.close()
 
-        users_formatted = [format_user_payload(dict(u), online) for u in rows]
+        users_formatted = [format_user_payload(dict(u), online, proxies_map) for u in rows]
         start_index = (page - 1) * per_page if total_items > 0 else 0
         end_index = min(start_index + per_page, total_items)
 
@@ -2591,8 +3112,9 @@ def get_top_network_users():
         cursor = conn.cursor()
         cursor.execute("SELECT * FROM users WHERE is_active = 1")
         rows = cursor.fetchall()
+        proxies_map = get_proxies_map(cursor)
         conn.close()
-        users = [format_user_payload(dict(r), online) for r in rows if r["username"] in online]
+        users = [format_user_payload(dict(r), online, proxies_map) for r in rows if r["username"] in online]
         users.sort(key=lambda u: (u.get("live_net") or {}).get("speed_bps", 0), reverse=True)
         users = users[:10]
         return jsonify({"success": True, "users": users})
@@ -2634,6 +3156,7 @@ def sse_stream():
 
                 cursor.execute("SELECT * FROM users ORDER BY id DESC")
                 all_users = cursor.fetchall()
+                proxies_map = get_proxies_map(cursor)
                 all_time_traffic_bytes = get_all_time_traffic_bytes(cursor)
                 conn.close()
 
@@ -2643,7 +3166,7 @@ def sse_stream():
                 online_count = sum(1 for u in all_users if (u["is_active"] or 0) == 1 and u["username"] in online) if online else 0
 
                 users_live = {
-                    u["id"]: format_user_payload(dict(u), online)
+                    u["id"]: format_user_payload(dict(u), online, proxies_map)
                     for u in all_users
                 }
 
@@ -2679,6 +3202,21 @@ def sse_stream():
     response.headers["Connection"] = "keep-alive"
     return response
 
+def resolve_proxy_id(cursor, raw_proxy_id):
+    if raw_proxy_id is None or str(raw_proxy_id).strip() == "":
+        return None, "", None
+    try:
+        pid = int(str(raw_proxy_id).strip())
+    except (TypeError, ValueError):
+        return None, "", "Invalid proxy ID."
+    if pid <= 0:
+        return None, "", None
+    cursor.execute("SELECT id, name FROM proxies WHERE id = ?", (pid,))
+    row = cursor.fetchone()
+    if not row:
+        return None, "", "Selected proxy not found."
+    return int(row["id"]), row["name"], None
+
 @app.route("/user/add", methods=["POST"])
 @login_required
 def add_user():
@@ -2699,6 +3237,7 @@ def add_user():
         max_devices = 10
 
     note = request.form.get("note", "").strip()
+    raw_proxy_id = request.form.get("proxy_id", "").strip()
 
     is_ajax = request.headers.get("X-Requested-With") == "XMLHttpRequest" or request.accept_mimetypes.best == "application/json"
 
@@ -2748,10 +3287,18 @@ def add_user():
     try:
         conn = get_db()
         cursor = conn.cursor()
+        proxy_id, proxy_name, proxy_err = resolve_proxy_id(cursor, raw_proxy_id)
+        if proxy_err:
+            conn.close()
+            if is_ajax:
+                return jsonify({"success": False, "error": proxy_err}), 400
+            flash(proxy_err, "danger")
+            return redirect(url_for("dashboard"))
+
         cursor.execute("""
-            INSERT INTO users (username, password, max_traffic_gb, used_traffic_bytes, created_at, expire_date, is_active, note, last_online_at, max_devices)
-            VALUES (?, ?, ?, 0, ?, ?, 1, ?, NULL, ?)
-        """, (username, password, max_traffic_gb, created_at, expire_date, note, max_devices))
+            INSERT INTO users (username, password, max_traffic_gb, used_traffic_bytes, created_at, expire_date, is_active, note, last_online_at, max_devices, proxy_id)
+            VALUES (?, ?, ?, 0, ?, ?, 1, ?, NULL, ?, ?)
+        """, (username, password, max_traffic_gb, created_at, expire_date, note, max_devices, proxy_id))
         conn.commit()
         user_id = cursor.lastrowid
         conn.close()
@@ -2775,7 +3322,9 @@ def add_user():
                 "expire_date": expire_date or "",
                 "remaining_days": duration_days if duration_days > 0 else "",
                 "max_devices": max_devices,
-                "note": note
+                "note": note,
+                "proxy_id": proxy_id,
+                "proxy_name": proxy_name
             })
 
         flash(f"User '{username}' added successfully!", "success")
@@ -2880,12 +3429,26 @@ def edit_user(user_id):
     raw_note = request.form.get("note", "").strip()
     note = re.sub(r'[<>]', '', raw_note)[:250].strip()
 
+    if "proxy_id" in request.form:
+        proxy_id, proxy_name, proxy_err = resolve_proxy_id(cursor, request.form.get("proxy_id", ""))
+        if proxy_err:
+            conn.close()
+            if is_ajax:
+                return jsonify({"success": False, "error": proxy_err}), 400
+            flash(proxy_err, "danger")
+            return redirect(url_for("dashboard"))
+    else:
+        proxy_id = user["proxy_id"] if "proxy_id" in user.keys() else None
+        proxy_name = ""
+        if proxy_id:
+            _, proxy_name, _ = resolve_proxy_id(cursor, proxy_id)
+
     query = """
         UPDATE users
-        SET password = ?, max_traffic_gb = ?, expire_date = ?, note = ?, max_devices = ?
+        SET password = ?, max_traffic_gb = ?, expire_date = ?, note = ?, max_devices = ?, proxy_id = ?
         WHERE id = ?
     """
-    params = [new_password, max_traffic_gb, new_expire, note, max_devices, user_id]
+    params = [new_password, max_traffic_gb, new_expire, note, max_devices, proxy_id, user_id]
 
     cursor.execute(query, params)
     conn.commit()
@@ -2913,11 +3476,43 @@ def edit_user(user_id):
             "expire_date": new_expire or "",
             "remaining_days": rem_days,
             "max_devices": max_devices,
-            "note": note
+            "note": note,
+            "proxy_id": proxy_id,
+            "proxy_name": proxy_name
         })
 
     flash(f"User '{user['username']}' updated successfully!", "success")
     return redirect(url_for("dashboard"))
+
+@app.route("/user/<int:user_id>/proxy", methods=["POST"])
+@login_required
+def set_user_proxy(user_id):
+    data = request.get_json(silent=True)
+    raw_proxy_id = data.get("proxy_id") if isinstance(data, dict) else request.form.get("proxy_id", "")
+    conn = get_db()
+    cursor = conn.cursor()
+    cursor.execute("SELECT id, username FROM users WHERE id = ?", (user_id,))
+    user = cursor.fetchone()
+    if not user:
+        conn.close()
+        return jsonify({"success": False, "error": "User not found."}), 404
+
+    proxy_id, proxy_name, proxy_err = resolve_proxy_id(cursor, raw_proxy_id)
+    if proxy_err:
+        conn.close()
+        return jsonify({"success": False, "error": proxy_err}), 400
+
+    cursor.execute("UPDATE users SET proxy_id = ? WHERE id = ?", (proxy_id, user_id))
+    conn.commit()
+    conn.close()
+
+    return jsonify({
+        "success": True,
+        "user_id": user_id,
+        "proxy_id": proxy_id,
+        "proxy_name": proxy_name,
+        "message": f"Outbound proxy set to '{proxy_name}'." if proxy_id else "Outbound proxy removed (Direct Server IP)."
+    })
 
 @app.route("/user/toggle/<int:user_id>", methods=["POST"])
 @login_required
@@ -3113,7 +3708,8 @@ def api_auth_required(f):
 
 def api_user_payload(user, include_password=False):
     online = get_online_users()
-    payload = format_user_payload(dict(user), online)
+    proxies_map = get_proxies_map()
+    payload = format_user_payload(dict(user), online, proxies_map)
     payload["portal_url"] = f"{get_public_base_url()}/sub?u={quote(str(user['username']))}"
     if not include_password:
         payload.pop("password", None)
@@ -3298,9 +3894,12 @@ def public_api_add_user():
         cursor.execute("SELECT id FROM users WHERE LOWER(username) = LOWER(?)", (username,))
         if cursor.fetchone():
             return api_error(f"User '{username}' already exists.", 409)
+        proxy_id, _, proxy_err = resolve_proxy_id(cursor, data.get("proxy_id"))
+        if proxy_err:
+            return api_error(proxy_err, 400)
         created_at = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-        cursor.execute("""INSERT INTO users (username, password, max_traffic_gb, used_traffic_bytes, created_at, expire_date, is_active, note, last_online_at, max_devices)
-                        VALUES (?, ?, ?, 0, ?, ?, 1, ?, NULL, ?)""", (username, password, traffic, created_at, expire_date, note, max_devices))
+        cursor.execute("""INSERT INTO users (username, password, max_traffic_gb, used_traffic_bytes, created_at, expire_date, is_active, note, last_online_at, max_devices, proxy_id)
+                        VALUES (?, ?, ?, 0, ?, ?, 1, ?, NULL, ?, ?)""", (username, password, traffic, created_at, expire_date, note, max_devices, proxy_id))
         conn.commit()
         user_id = cursor.lastrowid
         cursor.execute("SELECT * FROM users WHERE id = ?", (user_id,))
@@ -3329,8 +3928,16 @@ def public_api_edit_user(user_id):
     if "is_active" in data:
         is_active = 1 if bool(data["is_active"]) else 0
     conn = get_db()
-    conn.execute("UPDATE users SET password = ?, max_traffic_gb = ?, expire_date = ?, note = ?, max_devices = ?, is_active = ? WHERE id = ?",
-                 (password, traffic, expire_date, note, max_devices, is_active, user_id))
+    cursor = conn.cursor()
+    if "proxy_id" in data:
+        proxy_id, _, proxy_err = resolve_proxy_id(cursor, data.get("proxy_id"))
+        if proxy_err:
+            conn.close()
+            return api_error(proxy_err, 400)
+    else:
+        proxy_id = user["proxy_id"] if "proxy_id" in user.keys() else None
+    cursor.execute("UPDATE users SET password = ?, max_traffic_gb = ?, expire_date = ?, note = ?, max_devices = ?, is_active = ?, proxy_id = ? WHERE id = ?",
+                 (password, traffic, expire_date, note, max_devices, is_active, proxy_id, user_id))
     conn.commit()
     conn.close()
     sync_ipsec_secrets()
@@ -4408,6 +5015,239 @@ def public_api_restore_users():
     except Exception as e:
         print(f"[!] Error during API users restore: {e}", file=sys.stderr)
         return api_error(f"Database restore failed: {e}", 500)
+
+def _extract_proxy_fields_from_payload(data, default_name_fallback=""):
+    raw_proxy = str(data.get("raw_proxy") or "").strip()
+    default_proto = str(data.get("protocol") or "socks5").strip().lower()
+    if raw_proxy:
+        parsed, err = parse_proxy_input(raw_proxy, default_protocol=default_proto)
+        if err:
+            return None, err
+        protocol = parsed["protocol"]
+        host = parsed["host"]
+        port = parsed["port"]
+        username = parsed["username"]
+        password = parsed["password"]
+    else:
+        protocol = default_proto
+        if protocol not in ("socks5", "http"):
+            return None, "Protocol must be 'socks5' or 'http'."
+        host = str(data.get("host") or "").strip().strip("[]")
+        if not host or len(host) > 253 or any(c.isspace() for c in host) or not re.match(r"^[a-zA-Z0-9._:-]+$", host):
+            return None, "Invalid proxy host."
+        try:
+            port = int(data.get("port"))
+        except (TypeError, ValueError):
+            return None, "Invalid proxy port."
+        if port < 1 or port > 65535:
+            return None, "Proxy port must be between 1 and 65535."
+        username = str(data.get("username") or "").replace("\r", "").replace("\n", "").replace("\0", "")[:512]
+        password = str(data.get("password") or "").replace("\r", "").replace("\n", "").replace("\0", "")[:512]
+
+    name = re.sub(r"[<>]", "", str(data.get("name") or "")).strip()[:80]
+    if not name:
+        name = default_name_fallback or f"{protocol.upper()} {host}:{port}"
+
+    is_active = 1 if str(data.get("is_active", "1")).lower() in ("1", "true", "yes", "on") else 0
+    return {
+        "name": name,
+        "protocol": protocol,
+        "host": host,
+        "port": port,
+        "username": username,
+        "password": password,
+        "is_active": is_active
+    }, None
+
+def _serialize_proxy_row(row, assigned_count=0):
+    d = dict(row)
+    d["assigned_users"] = int(assigned_count or 0)
+    d["has_auth"] = bool(d.get("username") or d.get("password"))
+    return d
+
+@app.route("/proxies", methods=["GET"])
+@login_required
+def proxies_page():
+    conn = get_db()
+    cursor = conn.cursor()
+    cursor.execute("""
+        SELECT p.*, COUNT(u.id) AS assigned_users
+        FROM proxies p
+        LEFT JOIN users u ON u.proxy_id = p.id
+        GROUP BY p.id
+        ORDER BY p.id DESC
+    """)
+    rows = cursor.fetchall()
+    conn.close()
+    proxies = [_serialize_proxy_row(r, r["assigned_users"]) for r in rows]
+    engine_status = get_proxy_engine_status()
+    return render_template("proxies.html", proxies=proxies, engine=engine_status)
+
+@app.route("/api/proxies", methods=["GET"])
+@login_required
+def api_list_proxies():
+    conn = get_db()
+    cursor = conn.cursor()
+    cursor.execute("""
+        SELECT p.*, COUNT(u.id) AS assigned_users
+        FROM proxies p
+        LEFT JOIN users u ON u.proxy_id = p.id
+        GROUP BY p.id
+        ORDER BY p.id DESC
+    """)
+    rows = cursor.fetchall()
+    conn.close()
+    return jsonify({
+        "success": True,
+        "proxies": [_serialize_proxy_row(r, r["assigned_users"]) for r in rows],
+        "engine": get_proxy_engine_status()
+    })
+
+@app.route("/api/proxies", methods=["POST"])
+@login_required
+def api_create_proxy():
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict):
+        data = request.form.to_dict()
+    fields, err = _extract_proxy_fields_from_payload(data)
+    if err:
+        return jsonify({"success": False, "error": err}), 400
+
+    now_str = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    conn = get_db()
+    cursor = conn.cursor()
+    cursor.execute("""
+        INSERT INTO proxies (name, protocol, host, port, username, password, is_active, created_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+    """, (fields["name"], fields["protocol"], fields["host"], fields["port"], fields["username"], fields["password"], fields["is_active"], now_str))
+    conn.commit()
+    pid = cursor.lastrowid
+    cursor.execute("SELECT * FROM proxies WHERE id = ?", (pid,))
+    row = cursor.fetchone()
+    conn.close()
+    return jsonify({"success": True, "proxy": _serialize_proxy_row(row, 0)}), 201
+
+@app.route("/api/proxies/<int:proxy_id>/edit", methods=["POST"])
+@login_required
+def api_edit_proxy(proxy_id):
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict):
+        data = request.form.to_dict()
+    fields, err = _extract_proxy_fields_from_payload(data)
+    if err:
+        return jsonify({"success": False, "error": err}), 400
+
+    conn = get_db()
+    cursor = conn.cursor()
+    cursor.execute("SELECT * FROM proxies WHERE id = ?", (proxy_id,))
+    existing = cursor.fetchone()
+    if not existing:
+        conn.close()
+        return jsonify({"success": False, "error": "Proxy not found."}), 404
+
+    cursor.execute("""
+        UPDATE proxies
+        SET name = ?, protocol = ?, host = ?, port = ?, username = ?, password = ?, is_active = ?
+        WHERE id = ?
+    """, (fields["name"], fields["protocol"], fields["host"], fields["port"], fields["username"], fields["password"], fields["is_active"], proxy_id))
+    conn.commit()
+    cursor.execute("""
+        SELECT p.*, COUNT(u.id) AS assigned_users
+        FROM proxies p
+        LEFT JOIN users u ON u.proxy_id = p.id
+        WHERE p.id = ?
+        GROUP BY p.id
+    """, (proxy_id,))
+    row = cursor.fetchone()
+    conn.close()
+    return jsonify({"success": True, "proxy": _serialize_proxy_row(row, row["assigned_users"])})
+
+@app.route("/api/proxies/<int:proxy_id>/toggle", methods=["POST"])
+@login_required
+def api_toggle_proxy(proxy_id):
+    conn = get_db()
+    cursor = conn.cursor()
+    cursor.execute("SELECT id, is_active FROM proxies WHERE id = ?", (proxy_id,))
+    row = cursor.fetchone()
+    if not row:
+        conn.close()
+        return jsonify({"success": False, "error": "Proxy not found."}), 404
+    new_state = 0 if int(row["is_active"] or 0) == 1 else 1
+    cursor.execute("UPDATE proxies SET is_active = ? WHERE id = ?", (new_state, proxy_id))
+    conn.commit()
+    conn.close()
+    return jsonify({"success": True, "proxy_id": proxy_id, "is_active": new_state})
+
+@app.route("/api/proxies/<int:proxy_id>/delete", methods=["POST"])
+@login_required
+def api_delete_proxy(proxy_id):
+    conn = get_db()
+    cursor = conn.cursor()
+    cursor.execute("SELECT id, name FROM proxies WHERE id = ?", (proxy_id,))
+    row = cursor.fetchone()
+    if not row:
+        conn.close()
+        return jsonify({"success": False, "error": "Proxy not found."}), 404
+    cursor.execute("UPDATE users SET proxy_id = NULL WHERE proxy_id = ?", (proxy_id,))
+    cursor.execute("DELETE FROM proxies WHERE id = ?", (proxy_id,))
+    conn.commit()
+    conn.close()
+    return jsonify({"success": True, "proxy_id": proxy_id, "message": f"Proxy '{row['name']}' deleted and unassigned from users."})
+
+@app.route("/api/proxies/<int:proxy_id>/test", methods=["POST"])
+@login_required
+def api_test_saved_proxy(proxy_id):
+    conn = get_db()
+    cursor = conn.cursor()
+    cursor.execute("SELECT * FROM proxies WHERE id = ?", (proxy_id,))
+    row = cursor.fetchone()
+    if not row:
+        conn.close()
+        return jsonify({"success": False, "error": "Proxy not found."}), 404
+
+    result = test_proxy_connection(
+        row["protocol"], row["host"], row["port"],
+        row["username"] or "", row["password"] or ""
+    )
+    now_str = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    if result.get("success"):
+        cursor.execute("""
+            UPDATE proxies
+            SET last_check_status = 'ok', last_check_ip = ?, last_check_latency_ms = ?, last_check_at = ?
+            WHERE id = ?
+        """, (result["ip"], result["latency_ms"], now_str, proxy_id))
+    else:
+        cursor.execute("""
+            UPDATE proxies
+            SET last_check_status = ?, last_check_ip = '', last_check_latency_ms = 0, last_check_at = ?
+            WHERE id = ?
+        """, (f"err: {result.get('error', 'Failed')}"[:180], now_str, proxy_id))
+    conn.commit()
+    conn.close()
+    result["checked_at"] = now_str
+    return jsonify(result)
+
+@app.route("/api/proxies/test", methods=["POST"])
+@login_required
+def api_test_unsaved_proxy():
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict):
+        data = request.form.to_dict()
+    fields, err = _extract_proxy_fields_from_payload(data, default_name_fallback="Test")
+    if err:
+        return jsonify({"success": False, "error": err}), 400
+    result = test_proxy_connection(
+        fields["protocol"], fields["host"], fields["port"],
+        fields["username"], fields["password"]
+    )
+    return jsonify(result)
+
+@app.route("/api/proxies/engine/install", methods=["POST"])
+@login_required
+def api_install_proxy_engine():
+    ok, msg = install_sing_box_binary()
+    status_code = 200 if ok else 500
+    return jsonify({"success": ok, "message": msg, "engine": get_proxy_engine_status()}), status_code
 
 init_db()
 sync_ipsec_secrets()
