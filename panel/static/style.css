@@ -3484,13 +3484,13 @@ input.input-error:focus {
     }
 }
 
-/* Outbound Proxy UI */
+/* Per-User Outbound Proxy UI */
 .proxy-badge {
     display: inline-flex;
     align-items: center;
-    font-size: 0.72rem;
+    font-size: 0.7rem;
     font-weight: 700;
-    padding: 0.12rem 0.48rem;
+    padding: 0.1rem 0.45rem;
     margin-top: 0.22rem;
     border-radius: var(--radius-sm);
     background: rgba(0, 240, 255, 0.12);
@@ -3499,76 +3499,78 @@ input.input-error:focus {
     width: fit-content;
 }
 
-.proxy-proto-pill {
-    display: inline-flex;
-    align-items: center;
-    font-family: var(--font-mono);
-    font-size: 0.72rem;
-    font-weight: 700;
-    padding: 0.15rem 0.5rem;
-    border-radius: var(--radius-sm);
-    background: rgba(116, 82, 255, 0.16);
-    color: #c2b3ff;
-    border: 1px solid rgba(116, 82, 255, 0.45);
-}
-
-.proxy-paste-box {
+.proxy-card {
     background: var(--bg-input);
-    border: var(--border-width) dashed var(--border-subtle);
+    border: var(--border-width) solid var(--border-subtle);
     border-radius: var(--radius-md);
     padding: 0.85rem;
-    margin-bottom: 1rem;
+    margin-top: 0.25rem;
     display: flex;
     flex-direction: column;
-    gap: 0.45rem;
+    gap: 0.65rem;
 }
 
-.proxy-paste-box code {
-    font-family: var(--font-mono);
-    font-size: 0.72rem;
-    color: var(--accent-cyan);
+.proxy-card-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.5rem;
 }
 
-.proxy-test-banner {
-    margin-top: 0.85rem;
-    padding: 0.65rem 0.85rem;
-    border-radius: var(--radius-md);
-    font-size: 0.82rem;
-    font-weight: 600;
-    border: 1.5px solid;
+.proxy-card-title {
+    font-size: 0.88rem;
+    font-weight: 700;
+    color: var(--text-primary);
 }
 
-.proxy-test-ok {
-    background: var(--success-bg);
-    color: var(--success);
-    border-color: rgba(0, 245, 155, 0.4);
+.proxy-input-row {
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+    width: 100%;
 }
 
-.proxy-test-err {
-    background: var(--danger-bg);
+.proxy-input-row input {
+    flex: 1;
+    min-width: 0;
+}
+
+.proxy-actions-row {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 0.5rem;
+}
+
+.proxy-btn-danger {
     color: var(--danger);
     border-color: rgba(255, 71, 87, 0.4);
 }
 
-.form-select {
-    width: 100%;
-    background: var(--bg-input);
-    color: var(--text-primary);
-    border: var(--border-width) solid var(--border-subtle);
-    border-radius: var(--radius-md);
-    padding: 0.65rem 0.8rem;
-    font-family: var(--font-body);
-    font-size: 0.9rem;
+.proxy-inline-status {
+    font-size: 0.78rem;
     font-weight: 600;
+    margin-top: 0.35rem;
+    word-break: break-word;
 }
 
-.form-select:focus {
-    border-color: var(--primary);
-    outline: none;
+.proxy-inline-ok {
+    color: var(--success);
 }
 
-.badge-danger {
-    background: var(--danger-bg);
+.proxy-inline-err {
     color: var(--danger);
-    border: 1px solid rgba(255, 71, 87, 0.4);
+}
+
+@media (max-width: 640px) {
+    .proxy-input-row {
+        flex-direction: column;
+        align-items: stretch;
+    }
+
+    .proxy-input-row .btn,
+    .proxy-actions-row .btn {
+        width: 100%;
+        justify-content: center;
+    }
 }

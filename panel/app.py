@@ -2679,8 +2679,7 @@ def format_user_payload(u, online, proxies_map=None):
     except (TypeError, ValueError):
         proxy_id = None
     proxy_info = (proxies_map or {}).get(proxy_id) if proxy_id else None
-    proxy_name = proxy_info["name"] if proxy_info else ""
-    proxy_active = bool(int(proxy_info.get("is_active", 0) or 0) == 1) if proxy_info else False
+    has_proxy = bool(proxy_info and int(proxy_info.get("is_active", 0) or 0) == 1)
 
     return {
         "id": u_id,
@@ -2702,9 +2701,7 @@ def format_user_payload(u, online, proxies_map=None):
         "is_active": is_act,
         "max_devices": max_dev,
         "note": note,
-        "proxy_id": proxy_id,
-        "proxy_name": proxy_name,
-        "proxy_active": proxy_active,
+        "has_proxy": has_proxy,
         "portal_url": f"{get_public_base_url()}/sub?u={quote(str(uname))}",
         "live_net": live_net
     }
@@ -2980,14 +2977,12 @@ def dashboard():
 
     sys_metrics = get_system_metrics()
     users_formatted = [format_user_payload(dict(u), online, proxies_map) for u in initial_users]
-    proxies_list = list(proxies_map.values())
     safe_users_json = json.dumps(users_formatted).replace("<", "\\u003c").replace(">", "\\u003e").replace("&", "\\u0026")
 
     return render_template("dashboard.html",
                            users=initial_users,
                            users_formatted=users_formatted,
                            users_json=safe_users_json,
-                           proxies=proxies_list,
                            online=online,
                            total_users=total_users,
                            active_users=active_users,
@@ -3202,20 +3197,42 @@ def sse_stream():
     response.headers["Connection"] = "keep-alive"
     return response
 
-def resolve_proxy_id(cursor, raw_proxy_id):
-    if raw_proxy_id is None or str(raw_proxy_id).strip() == "":
-        return None, "", None
-    try:
-        pid = int(str(raw_proxy_id).strip())
-    except (TypeError, ValueError):
-        return None, "", "Invalid proxy ID."
-    if pid <= 0:
-        return None, "", None
-    cursor.execute("SELECT id, name FROM proxies WHERE id = ?", (pid,))
-    row = cursor.fetchone()
-    if not row:
-        return None, "", "Selected proxy not found."
-    return int(row["id"]), row["name"], None
+def _save_user_proxy(cursor, user_id, username, raw_proxy):
+    parsed, err = parse_proxy_input(raw_proxy)
+    if err:
+        return False, err
+    cursor.execute("SELECT proxy_id FROM users WHERE id = ?", (user_id,))
+    u_row = cursor.fetchone()
+    existing_pid = u_row["proxy_id"] if u_row and "proxy_id" in u_row.keys() else None
+    now_str = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    pname = f"user:{username}"
+    if existing_pid:
+        cursor.execute("SELECT id FROM proxies WHERE id = ?", (existing_pid,))
+        if cursor.fetchone():
+            cursor.execute("""
+                UPDATE proxies
+                SET name = ?, protocol = ?, host = ?, port = ?, username = ?, password = ?, is_active = 1
+                WHERE id = ?
+            """, (pname, parsed["protocol"], parsed["host"], parsed["port"], parsed["username"], parsed["password"], existing_pid))
+            return True, None
+    cursor.execute("""
+        INSERT INTO proxies (name, protocol, host, port, username, password, is_active, created_at)
+        VALUES (?, ?, ?, ?, ?, ?, 1, ?)
+    """, (pname, parsed["protocol"], parsed["host"], parsed["port"], parsed["username"], parsed["password"], now_str))
+    new_pid = cursor.lastrowid
+    cursor.execute("UPDATE users SET proxy_id = ? WHERE id = ?", (new_pid, user_id))
+    return True, None
+
+def _clear_user_proxy(cursor, user_id):
+    cursor.execute("SELECT proxy_id FROM users WHERE id = ?", (user_id,))
+    u_row = cursor.fetchone()
+    old_pid = u_row["proxy_id"] if u_row and "proxy_id" in u_row.keys() else None
+    cursor.execute("UPDATE users SET proxy_id = NULL WHERE id = ?", (user_id,))
+    if old_pid:
+        cursor.execute("SELECT COUNT(*) AS cnt FROM users WHERE proxy_id = ?", (old_pid,))
+        cnt_row = cursor.fetchone()
+        if not cnt_row or (cnt_row["cnt"] or 0) == 0:
+            cursor.execute("DELETE FROM proxies WHERE id = ?", (old_pid,))
 
 @app.route("/user/add", methods=["POST"])
 @login_required
@@ -3237,7 +3254,7 @@ def add_user():
         max_devices = 10
 
     note = request.form.get("note", "").strip()
-    raw_proxy_id = request.form.get("proxy_id", "").strip()
+    raw_proxy = request.form.get("raw_proxy", "").strip()
 
     is_ajax = request.headers.get("X-Requested-With") == "XMLHttpRequest" or request.accept_mimetypes.best == "application/json"
 
@@ -3285,22 +3302,33 @@ def add_user():
     created_at = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
 
     try:
+        if raw_proxy:
+            _, proxy_err = parse_proxy_input(raw_proxy)
+            if proxy_err:
+                if is_ajax:
+                    return jsonify({"success": False, "error": proxy_err}), 400
+                flash(proxy_err, "danger")
+                return redirect(url_for("dashboard"))
+
         conn = get_db()
         cursor = conn.cursor()
-        proxy_id, proxy_name, proxy_err = resolve_proxy_id(cursor, raw_proxy_id)
-        if proxy_err:
-            conn.close()
-            if is_ajax:
-                return jsonify({"success": False, "error": proxy_err}), 400
-            flash(proxy_err, "danger")
-            return redirect(url_for("dashboard"))
-
         cursor.execute("""
             INSERT INTO users (username, password, max_traffic_gb, used_traffic_bytes, created_at, expire_date, is_active, note, last_online_at, max_devices, proxy_id)
-            VALUES (?, ?, ?, 0, ?, ?, 1, ?, NULL, ?, ?)
-        """, (username, password, max_traffic_gb, created_at, expire_date, note, max_devices, proxy_id))
-        conn.commit()
+            VALUES (?, ?, ?, 0, ?, ?, 1, ?, NULL, ?, NULL)
+        """, (username, password, max_traffic_gb, created_at, expire_date, note, max_devices))
         user_id = cursor.lastrowid
+        has_proxy = False
+        if raw_proxy:
+            ok_p, err_p = _save_user_proxy(cursor, user_id, username, raw_proxy)
+            if not ok_p:
+                conn.rollback()
+                conn.close()
+                if is_ajax:
+                    return jsonify({"success": False, "error": err_p}), 400
+                flash(err_p, "danger")
+                return redirect(url_for("dashboard"))
+            has_proxy = True
+        conn.commit()
         conn.close()
 
         sync_ipsec_secrets()
@@ -3323,8 +3351,7 @@ def add_user():
                 "remaining_days": duration_days if duration_days > 0 else "",
                 "max_devices": max_devices,
                 "note": note,
-                "proxy_id": proxy_id,
-                "proxy_name": proxy_name
+                "has_proxy": has_proxy
             })
 
         flash(f"User '{username}' added successfully!", "success")
@@ -3429,28 +3456,31 @@ def edit_user(user_id):
     raw_note = request.form.get("note", "").strip()
     note = re.sub(r'[<>]', '', raw_note)[:250].strip()
 
-    if "proxy_id" in request.form:
-        proxy_id, proxy_name, proxy_err = resolve_proxy_id(cursor, request.form.get("proxy_id", ""))
-        if proxy_err:
+    proxy_action = request.form.get("proxy_action", "keep").strip().lower()
+    raw_proxy = request.form.get("raw_proxy", "").strip()
+
+    if proxy_action == "remove":
+        _clear_user_proxy(cursor, user_id)
+    elif proxy_action == "set" and raw_proxy:
+        ok_p, proxy_err = _save_user_proxy(cursor, user_id, user["username"], raw_proxy)
+        if not ok_p:
             conn.close()
             if is_ajax:
                 return jsonify({"success": False, "error": proxy_err}), 400
             flash(proxy_err, "danger")
             return redirect(url_for("dashboard"))
-    else:
-        proxy_id = user["proxy_id"] if "proxy_id" in user.keys() else None
-        proxy_name = ""
-        if proxy_id:
-            _, proxy_name, _ = resolve_proxy_id(cursor, proxy_id)
 
     query = """
         UPDATE users
-        SET password = ?, max_traffic_gb = ?, expire_date = ?, note = ?, max_devices = ?, proxy_id = ?
+        SET password = ?, max_traffic_gb = ?, expire_date = ?, note = ?, max_devices = ?
         WHERE id = ?
     """
-    params = [new_password, max_traffic_gb, new_expire, note, max_devices, proxy_id, user_id]
+    params = [new_password, max_traffic_gb, new_expire, note, max_devices, user_id]
 
     cursor.execute(query, params)
+    cursor.execute("SELECT proxy_id FROM users WHERE id = ?", (user_id,))
+    p_row = cursor.fetchone()
+    has_proxy = bool(p_row and p_row["proxy_id"])
     conn.commit()
     conn.close()
 
@@ -3477,42 +3507,62 @@ def edit_user(user_id):
             "remaining_days": rem_days,
             "max_devices": max_devices,
             "note": note,
-            "proxy_id": proxy_id,
-            "proxy_name": proxy_name
+            "has_proxy": has_proxy
         })
 
     flash(f"User '{user['username']}' updated successfully!", "success")
     return redirect(url_for("dashboard"))
 
-@app.route("/user/<int:user_id>/proxy", methods=["POST"])
+@app.route("/user/<int:user_id>/proxy/test", methods=["POST"])
 @login_required
-def set_user_proxy(user_id):
-    data = request.get_json(silent=True)
-    raw_proxy_id = data.get("proxy_id") if isinstance(data, dict) else request.form.get("proxy_id", "")
+def test_user_proxy(user_id):
     conn = get_db()
     cursor = conn.cursor()
-    cursor.execute("SELECT id, username FROM users WHERE id = ?", (user_id,))
-    user = cursor.fetchone()
-    if not user:
+    cursor.execute("""
+        SELECT p.id, p.protocol, p.host, p.port, p.username, p.password
+        FROM users u
+        JOIN proxies p ON u.proxy_id = p.id
+        WHERE u.id = ?
+    """, (user_id,))
+    row = cursor.fetchone()
+    if not row:
         conn.close()
-        return jsonify({"success": False, "error": "User not found."}), 404
+        return jsonify({"success": False, "error": "No proxy assigned to this user."}), 404
 
-    proxy_id, proxy_name, proxy_err = resolve_proxy_id(cursor, raw_proxy_id)
-    if proxy_err:
-        conn.close()
-        return jsonify({"success": False, "error": proxy_err}), 400
-
-    cursor.execute("UPDATE users SET proxy_id = ? WHERE id = ?", (proxy_id, user_id))
+    result = test_proxy_connection(
+        row["protocol"], row["host"], row["port"],
+        row["username"] or "", row["password"] or ""
+    )
+    now_str = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    if result.get("success"):
+        cursor.execute("""
+            UPDATE proxies
+            SET last_check_status = 'ok', last_check_ip = ?, last_check_latency_ms = ?, last_check_at = ?
+            WHERE id = ?
+        """, (result["ip"], result["latency_ms"], now_str, row["id"]))
+    else:
+        cursor.execute("""
+            UPDATE proxies
+            SET last_check_status = ?, last_check_ip = '', last_check_latency_ms = 0, last_check_at = ?
+            WHERE id = ?
+        """, (f"err: {result.get('error', 'Failed')}"[:180], now_str, row["id"]))
     conn.commit()
     conn.close()
+    return jsonify(result)
 
-    return jsonify({
-        "success": True,
-        "user_id": user_id,
-        "proxy_id": proxy_id,
-        "proxy_name": proxy_name,
-        "message": f"Outbound proxy set to '{proxy_name}'." if proxy_id else "Outbound proxy removed (Direct Server IP)."
-    })
+@app.route("/user/<int:user_id>/proxy/remove", methods=["POST"])
+@login_required
+def remove_user_proxy(user_id):
+    conn = get_db()
+    cursor = conn.cursor()
+    cursor.execute("SELECT id FROM users WHERE id = ?", (user_id,))
+    if not cursor.fetchone():
+        conn.close()
+        return jsonify({"success": False, "error": "User not found."}), 404
+    _clear_user_proxy(cursor, user_id)
+    conn.commit()
+    conn.close()
+    return jsonify({"success": True, "user_id": user_id, "has_proxy": False})
 
 @app.route("/user/toggle/<int:user_id>", methods=["POST"])
 @login_required
@@ -3560,6 +3610,7 @@ def delete_user(user_id):
     user = cursor.fetchone()
     if user:
         username = user["username"]
+        _clear_user_proxy(cursor, user_id)
         cursor.execute("DELETE FROM users WHERE id = ?", (user_id,))
         conn.commit()
         conn.close()
@@ -3894,14 +3945,21 @@ def public_api_add_user():
         cursor.execute("SELECT id FROM users WHERE LOWER(username) = LOWER(?)", (username,))
         if cursor.fetchone():
             return api_error(f"User '{username}' already exists.", 409)
-        proxy_id, _, proxy_err = resolve_proxy_id(cursor, data.get("proxy_id"))
-        if proxy_err:
-            return api_error(proxy_err, 400)
+        raw_proxy = str(data.get("raw_proxy") or "").strip()
+        if raw_proxy:
+            _, proxy_err = parse_proxy_input(raw_proxy)
+            if proxy_err:
+                return api_error(proxy_err, 400)
         created_at = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
         cursor.execute("""INSERT INTO users (username, password, max_traffic_gb, used_traffic_bytes, created_at, expire_date, is_active, note, last_online_at, max_devices, proxy_id)
-                        VALUES (?, ?, ?, 0, ?, ?, 1, ?, NULL, ?, ?)""", (username, password, traffic, created_at, expire_date, note, max_devices, proxy_id))
-        conn.commit()
+                        VALUES (?, ?, ?, 0, ?, ?, 1, ?, NULL, ?, NULL)""", (username, password, traffic, created_at, expire_date, note, max_devices))
         user_id = cursor.lastrowid
+        if raw_proxy:
+            ok_p, err_p = _save_user_proxy(cursor, user_id, username, raw_proxy)
+            if not ok_p:
+                conn.rollback()
+                return api_error(err_p, 400)
+        conn.commit()
         cursor.execute("SELECT * FROM users WHERE id = ?", (user_id,))
         user = cursor.fetchone()
     except sqlite3.IntegrityError:
@@ -3929,15 +3987,15 @@ def public_api_edit_user(user_id):
         is_active = 1 if bool(data["is_active"]) else 0
     conn = get_db()
     cursor = conn.cursor()
-    if "proxy_id" in data:
-        proxy_id, _, proxy_err = resolve_proxy_id(cursor, data.get("proxy_id"))
-        if proxy_err:
+    if data.get("remove_proxy") is True:
+        _clear_user_proxy(cursor, user_id)
+    elif str(data.get("raw_proxy") or "").strip():
+        ok_p, proxy_err = _save_user_proxy(cursor, user_id, user["username"], str(data.get("raw_proxy")).strip())
+        if not ok_p:
             conn.close()
             return api_error(proxy_err, 400)
-    else:
-        proxy_id = user["proxy_id"] if "proxy_id" in user.keys() else None
-    cursor.execute("UPDATE users SET password = ?, max_traffic_gb = ?, expire_date = ?, note = ?, max_devices = ?, is_active = ?, proxy_id = ? WHERE id = ?",
-                 (password, traffic, expire_date, note, max_devices, is_active, proxy_id, user_id))
+    cursor.execute("UPDATE users SET password = ?, max_traffic_gb = ?, expire_date = ?, note = ?, max_devices = ?, is_active = ? WHERE id = ?",
+                 (password, traffic, expire_date, note, max_devices, is_active, user_id))
     conn.commit()
     conn.close()
     sync_ipsec_secrets()
@@ -5016,238 +5074,21 @@ def public_api_restore_users():
         print(f"[!] Error during API users restore: {e}", file=sys.stderr)
         return api_error(f"Database restore failed: {e}", 500)
 
-def _extract_proxy_fields_from_payload(data, default_name_fallback=""):
+@app.route("/api/proxy/test", methods=["POST"])
+@login_required
+def api_test_raw_proxy():
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict):
+        data = request.form.to_dict()
     raw_proxy = str(data.get("raw_proxy") or "").strip()
-    default_proto = str(data.get("protocol") or "socks5").strip().lower()
-    if raw_proxy:
-        parsed, err = parse_proxy_input(raw_proxy, default_protocol=default_proto)
-        if err:
-            return None, err
-        protocol = parsed["protocol"]
-        host = parsed["host"]
-        port = parsed["port"]
-        username = parsed["username"]
-        password = parsed["password"]
-    else:
-        protocol = default_proto
-        if protocol not in ("socks5", "http"):
-            return None, "Protocol must be 'socks5' or 'http'."
-        host = str(data.get("host") or "").strip().strip("[]")
-        if not host or len(host) > 253 or any(c.isspace() for c in host) or not re.match(r"^[a-zA-Z0-9._:-]+$", host):
-            return None, "Invalid proxy host."
-        try:
-            port = int(data.get("port"))
-        except (TypeError, ValueError):
-            return None, "Invalid proxy port."
-        if port < 1 or port > 65535:
-            return None, "Proxy port must be between 1 and 65535."
-        username = str(data.get("username") or "").replace("\r", "").replace("\n", "").replace("\0", "")[:512]
-        password = str(data.get("password") or "").replace("\r", "").replace("\n", "").replace("\0", "")[:512]
-
-    name = re.sub(r"[<>]", "", str(data.get("name") or "")).strip()[:80]
-    if not name:
-        name = default_name_fallback or f"{protocol.upper()} {host}:{port}"
-
-    is_active = 1 if str(data.get("is_active", "1")).lower() in ("1", "true", "yes", "on") else 0
-    return {
-        "name": name,
-        "protocol": protocol,
-        "host": host,
-        "port": port,
-        "username": username,
-        "password": password,
-        "is_active": is_active
-    }, None
-
-def _serialize_proxy_row(row, assigned_count=0):
-    d = dict(row)
-    d["assigned_users"] = int(assigned_count or 0)
-    d["has_auth"] = bool(d.get("username") or d.get("password"))
-    return d
-
-@app.route("/proxies", methods=["GET"])
-@login_required
-def proxies_page():
-    conn = get_db()
-    cursor = conn.cursor()
-    cursor.execute("""
-        SELECT p.*, COUNT(u.id) AS assigned_users
-        FROM proxies p
-        LEFT JOIN users u ON u.proxy_id = p.id
-        GROUP BY p.id
-        ORDER BY p.id DESC
-    """)
-    rows = cursor.fetchall()
-    conn.close()
-    proxies = [_serialize_proxy_row(r, r["assigned_users"]) for r in rows]
-    engine_status = get_proxy_engine_status()
-    return render_template("proxies.html", proxies=proxies, engine=engine_status)
-
-@app.route("/api/proxies", methods=["GET"])
-@login_required
-def api_list_proxies():
-    conn = get_db()
-    cursor = conn.cursor()
-    cursor.execute("""
-        SELECT p.*, COUNT(u.id) AS assigned_users
-        FROM proxies p
-        LEFT JOIN users u ON u.proxy_id = p.id
-        GROUP BY p.id
-        ORDER BY p.id DESC
-    """)
-    rows = cursor.fetchall()
-    conn.close()
-    return jsonify({
-        "success": True,
-        "proxies": [_serialize_proxy_row(r, r["assigned_users"]) for r in rows],
-        "engine": get_proxy_engine_status()
-    })
-
-@app.route("/api/proxies", methods=["POST"])
-@login_required
-def api_create_proxy():
-    data = request.get_json(silent=True)
-    if not isinstance(data, dict):
-        data = request.form.to_dict()
-    fields, err = _extract_proxy_fields_from_payload(data)
-    if err:
-        return jsonify({"success": False, "error": err}), 400
-
-    now_str = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-    conn = get_db()
-    cursor = conn.cursor()
-    cursor.execute("""
-        INSERT INTO proxies (name, protocol, host, port, username, password, is_active, created_at)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-    """, (fields["name"], fields["protocol"], fields["host"], fields["port"], fields["username"], fields["password"], fields["is_active"], now_str))
-    conn.commit()
-    pid = cursor.lastrowid
-    cursor.execute("SELECT * FROM proxies WHERE id = ?", (pid,))
-    row = cursor.fetchone()
-    conn.close()
-    return jsonify({"success": True, "proxy": _serialize_proxy_row(row, 0)}), 201
-
-@app.route("/api/proxies/<int:proxy_id>/edit", methods=["POST"])
-@login_required
-def api_edit_proxy(proxy_id):
-    data = request.get_json(silent=True)
-    if not isinstance(data, dict):
-        data = request.form.to_dict()
-    fields, err = _extract_proxy_fields_from_payload(data)
-    if err:
-        return jsonify({"success": False, "error": err}), 400
-
-    conn = get_db()
-    cursor = conn.cursor()
-    cursor.execute("SELECT * FROM proxies WHERE id = ?", (proxy_id,))
-    existing = cursor.fetchone()
-    if not existing:
-        conn.close()
-        return jsonify({"success": False, "error": "Proxy not found."}), 404
-
-    cursor.execute("""
-        UPDATE proxies
-        SET name = ?, protocol = ?, host = ?, port = ?, username = ?, password = ?, is_active = ?
-        WHERE id = ?
-    """, (fields["name"], fields["protocol"], fields["host"], fields["port"], fields["username"], fields["password"], fields["is_active"], proxy_id))
-    conn.commit()
-    cursor.execute("""
-        SELECT p.*, COUNT(u.id) AS assigned_users
-        FROM proxies p
-        LEFT JOIN users u ON u.proxy_id = p.id
-        WHERE p.id = ?
-        GROUP BY p.id
-    """, (proxy_id,))
-    row = cursor.fetchone()
-    conn.close()
-    return jsonify({"success": True, "proxy": _serialize_proxy_row(row, row["assigned_users"])})
-
-@app.route("/api/proxies/<int:proxy_id>/toggle", methods=["POST"])
-@login_required
-def api_toggle_proxy(proxy_id):
-    conn = get_db()
-    cursor = conn.cursor()
-    cursor.execute("SELECT id, is_active FROM proxies WHERE id = ?", (proxy_id,))
-    row = cursor.fetchone()
-    if not row:
-        conn.close()
-        return jsonify({"success": False, "error": "Proxy not found."}), 404
-    new_state = 0 if int(row["is_active"] or 0) == 1 else 1
-    cursor.execute("UPDATE proxies SET is_active = ? WHERE id = ?", (new_state, proxy_id))
-    conn.commit()
-    conn.close()
-    return jsonify({"success": True, "proxy_id": proxy_id, "is_active": new_state})
-
-@app.route("/api/proxies/<int:proxy_id>/delete", methods=["POST"])
-@login_required
-def api_delete_proxy(proxy_id):
-    conn = get_db()
-    cursor = conn.cursor()
-    cursor.execute("SELECT id, name FROM proxies WHERE id = ?", (proxy_id,))
-    row = cursor.fetchone()
-    if not row:
-        conn.close()
-        return jsonify({"success": False, "error": "Proxy not found."}), 404
-    cursor.execute("UPDATE users SET proxy_id = NULL WHERE proxy_id = ?", (proxy_id,))
-    cursor.execute("DELETE FROM proxies WHERE id = ?", (proxy_id,))
-    conn.commit()
-    conn.close()
-    return jsonify({"success": True, "proxy_id": proxy_id, "message": f"Proxy '{row['name']}' deleted and unassigned from users."})
-
-@app.route("/api/proxies/<int:proxy_id>/test", methods=["POST"])
-@login_required
-def api_test_saved_proxy(proxy_id):
-    conn = get_db()
-    cursor = conn.cursor()
-    cursor.execute("SELECT * FROM proxies WHERE id = ?", (proxy_id,))
-    row = cursor.fetchone()
-    if not row:
-        conn.close()
-        return jsonify({"success": False, "error": "Proxy not found."}), 404
-
-    result = test_proxy_connection(
-        row["protocol"], row["host"], row["port"],
-        row["username"] or "", row["password"] or ""
-    )
-    now_str = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-    if result.get("success"):
-        cursor.execute("""
-            UPDATE proxies
-            SET last_check_status = 'ok', last_check_ip = ?, last_check_latency_ms = ?, last_check_at = ?
-            WHERE id = ?
-        """, (result["ip"], result["latency_ms"], now_str, proxy_id))
-    else:
-        cursor.execute("""
-            UPDATE proxies
-            SET last_check_status = ?, last_check_ip = '', last_check_latency_ms = 0, last_check_at = ?
-            WHERE id = ?
-        """, (f"err: {result.get('error', 'Failed')}"[:180], now_str, proxy_id))
-    conn.commit()
-    conn.close()
-    result["checked_at"] = now_str
-    return jsonify(result)
-
-@app.route("/api/proxies/test", methods=["POST"])
-@login_required
-def api_test_unsaved_proxy():
-    data = request.get_json(silent=True)
-    if not isinstance(data, dict):
-        data = request.form.to_dict()
-    fields, err = _extract_proxy_fields_from_payload(data, default_name_fallback="Test")
+    parsed, err = parse_proxy_input(raw_proxy)
     if err:
         return jsonify({"success": False, "error": err}), 400
     result = test_proxy_connection(
-        fields["protocol"], fields["host"], fields["port"],
-        fields["username"], fields["password"]
+        parsed["protocol"], parsed["host"], parsed["port"],
+        parsed["username"], parsed["password"]
     )
     return jsonify(result)
-
-@app.route("/api/proxies/engine/install", methods=["POST"])
-@login_required
-def api_install_proxy_engine():
-    ok, msg = install_sing_box_binary()
-    status_code = 200 if ok else 500
-    return jsonify({"success": ok, "message": msg, "engine": get_proxy_engine_status()}), status_code
 
 init_db()
 sync_ipsec_secrets()
