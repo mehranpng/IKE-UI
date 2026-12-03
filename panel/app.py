@@ -78,7 +78,7 @@ def get_persistent_secret_key():
 
 get_secret_key = get_persistent_secret_key
 
-APP_VERSION = "1.9.6"
+APP_VERSION = "1.10.0"
 
 SUB_SESSION_LIFETIME = 3 * 24 * 3600
 
@@ -2679,7 +2679,8 @@ def format_user_payload(u, online, proxies_map=None):
     except (TypeError, ValueError):
         proxy_id = None
     proxy_info = (proxies_map or {}).get(proxy_id) if proxy_id else None
-    has_proxy = bool(proxy_info and int(proxy_info.get("is_active", 0) or 0) == 1)
+    has_proxy = bool(proxy_info is not None)
+    proxy_enabled = bool(proxy_info and int(proxy_info.get("is_active", 0) or 0) == 1)
 
     return {
         "id": u_id,
@@ -2702,6 +2703,7 @@ def format_user_payload(u, online, proxies_map=None):
         "max_devices": max_dev,
         "note": note,
         "has_proxy": has_proxy,
+        "proxy_enabled": proxy_enabled,
         "portal_url": f"{get_public_base_url()}/sub?u={quote(str(uname))}",
         "live_net": live_net
     }
@@ -2991,7 +2993,8 @@ def dashboard():
                            all_time_traffic_bytes=all_time_traffic_bytes,
                            sys=sys_metrics,
                            server_domain=get_server_domain(),
-                           portal_base_url=get_public_base_url())
+                           portal_base_url=get_public_base_url(),
+                           proxy_engine_installed=get_proxy_engine_status()["installed"])
 
 @app.route("/api/users", methods=["GET"])
 @login_required
@@ -3303,6 +3306,12 @@ def add_user():
 
     try:
         if raw_proxy:
+            if not get_proxy_engine_status()["installed"]:
+                msg = "Proxy engine is not installed. Please install it from Settings first."
+                if is_ajax:
+                    return jsonify({"success": False, "error": msg}), 400
+                flash(msg, "danger")
+                return redirect(url_for("dashboard"))
             _, proxy_err = parse_proxy_input(raw_proxy)
             if proxy_err:
                 if is_ajax:
@@ -3351,7 +3360,8 @@ def add_user():
                 "remaining_days": duration_days if duration_days > 0 else "",
                 "max_devices": max_devices,
                 "note": note,
-                "has_proxy": has_proxy
+                "has_proxy": has_proxy,
+                "proxy_enabled": has_proxy
             })
 
         flash(f"User '{username}' added successfully!", "success")
@@ -3462,6 +3472,13 @@ def edit_user(user_id):
     if proxy_action == "remove":
         _clear_user_proxy(cursor, user_id)
     elif proxy_action == "set" and raw_proxy:
+        if not get_proxy_engine_status()["installed"]:
+            conn.close()
+            msg = "Proxy engine is not installed. Please install it from Settings first."
+            if is_ajax:
+                return jsonify({"success": False, "error": msg}), 400
+            flash(msg, "danger")
+            return redirect(url_for("dashboard"))
         ok_p, proxy_err = _save_user_proxy(cursor, user_id, user["username"], raw_proxy)
         if not ok_p:
             conn.close()
@@ -3478,9 +3495,15 @@ def edit_user(user_id):
     params = [new_password, max_traffic_gb, new_expire, note, max_devices, user_id]
 
     cursor.execute(query, params)
-    cursor.execute("SELECT proxy_id FROM users WHERE id = ?", (user_id,))
+    cursor.execute("""
+        SELECT u.proxy_id, p.is_active AS proxy_active
+        FROM users u
+        LEFT JOIN proxies p ON u.proxy_id = p.id
+        WHERE u.id = ?
+    """, (user_id,))
     p_row = cursor.fetchone()
-    has_proxy = bool(p_row and p_row["proxy_id"])
+    has_proxy = bool(p_row and p_row["proxy_id"] and p_row["proxy_active"] is not None)
+    proxy_enabled = bool(has_proxy and int(p_row["proxy_active"] or 0) == 1)
     conn.commit()
     conn.close()
 
@@ -3507,7 +3530,8 @@ def edit_user(user_id):
             "remaining_days": rem_days,
             "max_devices": max_devices,
             "note": note,
-            "has_proxy": has_proxy
+            "has_proxy": has_proxy,
+            "proxy_enabled": proxy_enabled
         })
 
     flash(f"User '{user['username']}' updated successfully!", "success")
@@ -3550,6 +3574,35 @@ def test_user_proxy(user_id):
     conn.close()
     return jsonify(result)
 
+@app.route("/user/<int:user_id>/proxy/toggle", methods=["POST"])
+@login_required
+def toggle_user_proxy(user_id):
+    conn = get_db()
+    cursor = conn.cursor()
+    cursor.execute("""
+        SELECT u.id, u.proxy_id, p.is_active AS proxy_active
+        FROM users u
+        JOIN proxies p ON u.proxy_id = p.id
+        WHERE u.id = ?
+    """, (user_id,))
+    row = cursor.fetchone()
+    if not row:
+        conn.close()
+        return jsonify({"success": False, "error": "No proxy assigned to this user."}), 404
+    new_state = 0 if int(row["proxy_active"] or 0) == 1 else 1
+    if new_state == 1 and not get_proxy_engine_status()["installed"]:
+        conn.close()
+        return jsonify({"success": False, "error": "Proxy engine is not installed. Please install it from Settings first."}), 400
+    cursor.execute("UPDATE proxies SET is_active = ? WHERE id = ?", (new_state, row["proxy_id"]))
+    conn.commit()
+    conn.close()
+    return jsonify({
+        "success": True,
+        "user_id": user_id,
+        "has_proxy": True,
+        "proxy_enabled": bool(new_state == 1)
+    })
+
 @app.route("/user/<int:user_id>/proxy/remove", methods=["POST"])
 @login_required
 def remove_user_proxy(user_id):
@@ -3562,7 +3615,7 @@ def remove_user_proxy(user_id):
     _clear_user_proxy(cursor, user_id)
     conn.commit()
     conn.close()
-    return jsonify({"success": True, "user_id": user_id, "has_proxy": False})
+    return jsonify({"success": True, "user_id": user_id, "has_proxy": False, "proxy_enabled": False})
 
 @app.route("/user/toggle/<int:user_id>", methods=["POST"])
 @login_required
@@ -4284,8 +4337,16 @@ def settings():
         last_update_check=int(get_system_config("last_update_check", "0") or "0"),
         update_release_notes=get_system_config("update_release_notes", ""),
         update_release_name=get_system_config("update_release_name", ""),
-        update_release_url=get_system_config("update_release_url", "")
+        update_release_url=get_system_config("update_release_url", ""),
+        proxy_engine=get_proxy_engine_status()
     )
+
+@app.route("/settings/proxy-engine/install", methods=["POST"])
+@login_required
+def settings_install_proxy_engine():
+    ok, msg = install_sing_box_binary()
+    status_code = 200 if ok else 500
+    return jsonify({"success": ok, "message": msg, "engine": get_proxy_engine_status()}), status_code
 
 @app.route("/settings/update/check", methods=["GET"])
 @login_required

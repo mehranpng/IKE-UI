@@ -92,6 +92,26 @@
                 </div>
             </div>
 
+            <div class="card settings-card">
+                <div class="card-header settings-header-flex">
+                    <div class="settings-header-title">
+                        <h2>Proxy Engine</h2>
+                        <p>sing-box v{{ proxy_engine.version }}</p>
+                    </div>
+                    <div class="settings-header-actions" style="display: flex; align-items: center; gap: 0.75rem;">
+                        <span id="proxyEnginePill" class="status-pill {% if proxy_engine.installed %}status-active{% else %}status-disabled{% endif %}">
+                            <span class="status-dot"></span>
+                            <span id="proxyEnginePillText">{% if proxy_engine.installed %}Installed{% else %}Not Installed{% endif %}</span>
+                        </span>
+                        {% if not proxy_engine.installed %}
+                        <button type="button" class="btn btn-primary btn-sm" id="btnInstallProxyEngine" onclick="installProxyEngine()">
+                            Install Engine
+                        </button>
+                        {% endif %}
+                    </div>
+                </div>
+            </div>
+
             <div class="card settings-card" id="systemUpdateCard">
                 <div class="card-header settings-header-flex">
                     <div class="settings-header-title">
@@ -824,6 +844,41 @@
     <script>
         const BASE_PATH = "{{ request.script_root }}";
         const CSRF_TOKEN = "{{ csrf_token }}";
+
+        async function installProxyEngine() {
+            const btn = document.getElementById('btnInstallProxyEngine');
+            if (btn) {
+                btn.disabled = true;
+                btn.innerText = 'Installing...';
+            }
+            try {
+                const res = await fetch(`${BASE_PATH}/settings/proxy-engine/install`, {
+                    method: 'POST',
+                    headers: { 'X-CSRFToken': CSRF_TOKEN }
+                });
+                const data = await res.json();
+                if (data.success) {
+                    const pill = document.getElementById('proxyEnginePill');
+                    const pillText = document.getElementById('proxyEnginePillText');
+                    if (pill) pill.className = 'status-pill status-active';
+                    if (pillText) pillText.innerText = 'Installed';
+                    if (btn) btn.remove();
+                    showToast(data.message || 'Proxy engine installed!', 'success');
+                } else {
+                    showToast(data.message || 'Failed to install proxy engine.', 'error');
+                    if (btn) {
+                        btn.disabled = false;
+                        btn.innerText = 'Install Engine';
+                    }
+                }
+            } catch (e) {
+                showToast('Connection error while installing proxy engine.', 'error');
+                if (btn) {
+                    btn.disabled = false;
+                    btn.innerText = 'Install Engine';
+                }
+            }
+        }
 
         function escapeHtml(str) {
             return String(str || '').replace(/[&<>"']/g, function(m) {

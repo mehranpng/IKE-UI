@@ -3499,6 +3499,22 @@ input.input-error:focus {
     width: fit-content;
 }
 
+.proxy-badge-paused {
+    background: rgba(154, 161, 188, 0.12);
+    color: var(--text-secondary);
+    border-color: rgba(154, 161, 188, 0.35);
+}
+
+.proxy-engine-notice {
+    font-size: 0.82rem;
+    font-weight: 600;
+    color: var(--warning);
+    background: var(--warning-bg);
+    border: 1px solid rgba(255, 183, 3, 0.35);
+    border-radius: var(--radius-md);
+    padding: 0.65rem 0.8rem;
+}
+
 .proxy-card {
     background: var(--bg-input);
     border: var(--border-width) solid var(--border-subtle);

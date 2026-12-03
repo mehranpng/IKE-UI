@@ -83,6 +83,12 @@ ike-ui update    # Update IKE-UI
 
 ---
 
+### Per-User Outbound Proxy (SOCKS5 / HTTP)
+
+IKE-UI supports routing individual users' outbound traffic through a custom **SOCKS5** or **HTTP** proxy (via `sing-box` TUN) while keeping all other users on the server's direct IP. You can install the proxy engine from **Settings -> Proxy Engine**, and assign, test, pause/resume, or remove a user's proxy directly from the user's Add/Edit modal (saved proxy credentials are never displayed back in the UI).
+
+---
+
 ### User Account Portal (`/sub`)
 
 IKE-UI includes a user portal at `https://domain.com/sub` (supports `?u=username` auto-fill) where users can view their account status, data usage, remaining validity, connection credentials, and setup tutorials, or update their password.
