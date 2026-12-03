@@ -78,7 +78,7 @@ def get_persistent_secret_key():
 
 get_secret_key = get_persistent_secret_key
 
-APP_VERSION = "1.10.1"
+APP_VERSION = "1.10.2"
 
 SUB_SESSION_LIFETIME = 3 * 24 * 3600
 
@@ -1823,9 +1823,11 @@ def build_sing_box_config(active_proxies, vip_proxy_map):
 
     outbounds = [{"type": "direct", "tag": "direct"}]
     dns_servers = [
-        {"tag": "dns_direct", "address": "tcp://1.1.1.1", "detour": "direct"}
+        {"tag": "dns_direct", "address": "1.1.1.1", "detour": "direct"}
     ]
-    dns_rules = []
+    dns_rules = [
+        {"outbound": "any", "server": "dns_direct"}
+    ]
     rules = [
         {"action": "sniff"},
         {"protocol": "dns", "action": "hijack-dns"},
@@ -1860,7 +1862,7 @@ def build_sing_box_config(active_proxies, vip_proxy_map):
         vip_cidrs = [f"{vip}/32" for vip in sorted(vips_by_proxy[pid])]
         dns_servers.append({
             "tag": f"dns_proxy_{pid}",
-            "address": "tcp://1.1.1.1",
+            "address": "https://1.1.1.1/dns-query",
             "detour": f"proxy_{pid}"
         })
         dns_rules.append({
