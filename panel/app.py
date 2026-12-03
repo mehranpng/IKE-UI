@@ -1863,6 +1863,7 @@ def build_sing_box_config(active_proxies, vip_proxy_map):
         dns_servers.append({
             "tag": f"dns_proxy_{pid}",
             "address": "https://cloudflare-dns.com/dns-query",
+            "address_resolver": "dns_direct",
             "detour": f"proxy_{pid}"
         })
         dns_rules.append({
