@@ -9,7 +9,7 @@
     <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-    <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@500;600;700;800&family=Space+Grotesk:wght@600;700;800&family=JetBrains+Mono:wght@500;700&display=swap" rel="stylesheet">
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet">
 </head>
 <body class="login-body">
     <div class="login-card">
@@ -18,7 +18,7 @@
                 <img src="{{ url_for('static', filename='logo/ike-ui.svg') }}" alt="IKE-UI">
             </div>
             <div class="login-version"><span class="brand-badge">v{{ app_version }}</span></div>
-            <p>Enter administrator credentials to access the panel</p>
+            <p>Sign in to continue</p>
         </div>
 
         <div id="loginAlertBox">
@@ -78,6 +78,23 @@
             });
         }
 
+        function setLoading(btn, on) {
+            if (!btn) return;
+            if (on) {
+                if (!btn.dataset.origHtml) btn.dataset.origHtml = btn.innerHTML;
+                btn.disabled = true;
+                btn.classList.add('is-loading');
+                btn.innerHTML = '<span class="btn-spinner" aria-hidden="true"></span>';
+            } else {
+                btn.disabled = false;
+                btn.classList.remove('is-loading');
+                if (btn.dataset.origHtml) {
+                    btn.innerHTML = btn.dataset.origHtml;
+                    delete btn.dataset.origHtml;
+                }
+            }
+        }
+
         async function handleLoginSubmit(e) {
             e.preventDefault();
             if (!validateLoginForm(e)) return false;
@@ -87,8 +104,7 @@
             const alertBox = document.getElementById('loginAlertBox');
             const formData = new FormData(form);
 
-            submitBtn.disabled = true;
-            submitBtn.innerText = 'Signing In...';
+            setLoading(submitBtn, true);
 
             try {
                 const response = await fetch("{{ url_for('login') }}", {
@@ -122,8 +138,7 @@
             } catch (err) {
                 form.submit();
             } finally {
-                submitBtn.disabled = false;
-                submitBtn.innerText = 'Sign In';
+                setLoading(submitBtn, false);
             }
             return false;
         }
@@ -137,7 +152,7 @@
                 errEl.className = 'field-error';
                 parent.appendChild(errEl);
             }
-            errEl.innerHTML = `<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><circle cx="12" cy="12" r="10"/><line x1="12" y1="8" x2="12" y2="12"/><line x1="12" y1="16" x2="12.01" y2="16"/></svg> <span>${msg}</span>`;
+            errEl.innerHTML = `{% include 'icons/warning.svg' %} <span>${msg}</span>`;
         }
 
         function clearFieldError(input) {

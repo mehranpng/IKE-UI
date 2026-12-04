@@ -1,0 +1,6 @@
+<svg class="icon" viewBox="0 0 24 24" aria-hidden="true">
+  <circle cx="12" cy="12" r="10" opacity=".35" fill="currentColor" />
+  <path d="M7,7.869C7,7.098,6.07,6.71,5.522,7.253l-3.893,3.856c-0.495,0.491-0.495,1.291,0,1.782l3.893,3.856C6.07,17.29,7,16.902,7,16.131V7.869z" fill="currentColor" />
+  <rect width="7.799" height="4" x="4.201" y="10" fill="currentColor" />
+  <circle cx="12" cy="12" r="2" fill="currentColor" />
+</svg>

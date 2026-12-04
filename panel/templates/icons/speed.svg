@@ -1,0 +1,13 @@
+<svg class="icon" viewBox="0 0 24 24" aria-hidden="true">
+  <path d="M21.155,20.101c1.414-2.118,2.113-4.755,1.751-7.564c-0.637-4.938-4.679-8.906-9.627-9.464C6.631,2.323,1,7.504,1,14c0,2.263,0.684,4.367,1.856,6.116C3.227,20.67,3.855,21,4.523,21h14.953C20.15,21,20.78,20.661,21.155,20.101z" opacity=".35" fill="currentColor" />
+  <circle cx="20" cy="14" r="1" fill="currentColor" />
+  <path d="M11.25,12.701c-0.717,0.414-0.963,1.332-0.549,2.049c0.414,0.717,1.332,0.963,2.049,0.549c0.717-0.414,7.458-5.082,7.044-5.799C19.38,8.783,11.967,12.287,11.25,12.701z" fill="currentColor" />
+  <circle cx="4" cy="14" r="1" fill="currentColor" />
+  <circle cx="12" cy="6" r="1" fill="currentColor" />
+  <circle cx="5.072" cy="18" r="1" fill="currentColor" />
+  <circle cx="8" cy="7.072" r="1" fill="currentColor" />
+  <circle cx="16" cy="7.072" r="1" fill="currentColor" />
+  <circle cx="18.928" cy="18" r="1" fill="currentColor" />
+  <circle cx="5.072" cy="10" r="1" fill="currentColor" />
+  <path d="M8,21c0-1.105,0.895-2,2-2h4c1.105,0,2,0.895,2,2H8z" fill="currentColor" />
+</svg>
