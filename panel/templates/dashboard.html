@@ -677,7 +677,6 @@
                             </div>
                             <div id="editProxyActions" class="proxy-actions-row" style="display: none;">
                                 <button type="button" class="btn btn-secondary btn-sm" id="btnEditTestSavedProxy" onclick="testSavedUserProxy(currentEditUserId, 'editProxyTestMsg', this)">Test</button>
-                                <button type="button" class="btn btn-secondary btn-sm" onclick="showEditProxyInput()">Change</button>
                                 <button type="button" class="btn btn-secondary btn-sm proxy-btn-danger" id="btnEditRemoveProxy" onclick="removeUserProxyFromEdit()">Remove</button>
                             </div>
                             <div id="editProxyNotice" class="proxy-engine-notice" style="display: none;">
@@ -1370,15 +1369,6 @@
             } finally {
                 checkbox.disabled = false;
             }
-        }
-
-        function showEditProxyInput() {
-            const actionEl = document.getElementById('editProxyAction');
-            const inputWrap = document.getElementById('editProxyInputWrap');
-            const rawEl = document.getElementById('editRawProxy');
-            if (actionEl) actionEl.value = 'set';
-            if (inputWrap) inputWrap.style.display = 'block';
-            if (rawEl) { rawEl.value = ''; rawEl.focus(); }
         }
 
         function onEditProxyInput() {
