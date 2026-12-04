@@ -1328,28 +1328,35 @@
             }
         }
 
-        async function removeUserProxyFromEdit() {
+        function removeUserProxyFromEdit() {
             if (!currentEditUserId) return;
-            const btn = document.getElementById('btnEditRemoveProxy');
-            if (btn) btn.disabled = true;
-            try {
-                const res = await fetch(`${BASE_PATH}/user/${currentEditUserId}/proxy/remove`, {
-                    method: 'POST',
-                    headers: { 'X-CSRFToken': CSRF_TOKEN }
-                });
-                const data = await res.json();
-                if (data.success) {
-                    setEditProxyUI(false, false);
-                    syncUserProxyRowState(currentEditUserId, false, false);
-                    showToast('Proxy removed.', 'success');
-                } else {
-                    showToast(data.error || 'Failed to remove proxy.', 'error');
+            openConfirmModal(
+                'Remove Proxy',
+                'Are you sure you want to remove this user\'s proxy? Traffic will return to direct routing.',
+                'Remove Proxy',
+                async () => {
+                    const btn = document.getElementById('btnEditRemoveProxy');
+                    setLoading(btn, true);
+                    try {
+                        const res = await fetch(`${BASE_PATH}/user/${currentEditUserId}/proxy/remove`, {
+                            method: 'POST',
+                            headers: { 'X-CSRFToken': CSRF_TOKEN }
+                        });
+                        const data = await res.json();
+                        if (data.success) {
+                            setEditProxyUI(false, false);
+                            syncUserProxyRowState(currentEditUserId, false, false);
+                            showToast('Proxy removed.', 'success');
+                        } else {
+                            showToast(data.error || 'Failed to remove proxy.', 'error');
+                        }
+                    } catch (e) {
+                        showToast('Connection error.', 'error');
+                    } finally {
+                        setLoading(btn, false);
+                    }
                 }
-            } catch (e) {
-                showToast('Connection error.', 'error');
-            } finally {
-                if (btn) btn.disabled = false;
-            }
+            );
         }
 
         let currentEditUserId = null;
