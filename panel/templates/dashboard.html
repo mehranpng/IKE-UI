@@ -10,7 +10,7 @@
     <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet">
+    <link href="https://fonts.googleapis.com/css2?family=Nunito:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet">
 </head>
 <body>
     <div class="app-layout">
@@ -298,7 +298,7 @@
                                         </label>
 
                                         <button type="button" class="btn-icon btn-info-user" id="user-info-btn-{{ u.id }}" onclick="openUserInfoModal('{{ u.id }}')" title="User Details & Live Network">
-                                            {% include 'icons/warning.svg' %}
+                                            {% include 'icons/info.svg' %}
                                         </button>
 
                                         <button class="btn-icon btn-edit-user" id="user-edit-btn-{{ u.id }}"
@@ -1707,7 +1707,7 @@
             if (!users || users.length === 0) {
                 listEl.innerHTML = `
                     <div class="empty-top-users">
-                        {% include 'icons/warning.svg' %}
+                        {% include 'icons/info.svg' %}
                         <span>No active traffic</span>
                     </div>
                 `;
@@ -2076,7 +2076,7 @@
                             <span class="switch-slider"></span>
                         </label>
                         <button type="button" class="btn-icon btn-info-user" id="user-info-btn-${u.id}" onclick="openUserInfoModal('${u.id}')" title="User Details & Live Network">
-                            {% include 'icons/warning.svg' %}
+                            {% include 'icons/info.svg' %}
                         </button>
                         <button class="btn-icon btn-edit-user" id="user-edit-btn-${u.id}"
                             data-id="${u.id}"
