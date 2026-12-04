@@ -513,10 +513,11 @@
                         <span class="sub-info-label">Routing</span>
                         <span class="sub-info-val">
                             {% if user.has_proxy %}
+                                {% set p_cc = (user.proxy_country or '')|trim|lower %}
                                 {% if user.proxy_enabled %}
-                                    <span class="badge" style="background: rgba(45, 212, 191, 0.12); color: var(--accent-cyan); border-color: rgba(45, 212, 191, 0.35);">Proxy</span>
+                                    <span class="badge" style="display: inline-flex; align-items: center; gap: 5px; background: rgba(45, 212, 191, 0.12); color: var(--accent-cyan); border-color: rgba(45, 212, 191, 0.35);">{% if p_cc|length == 2 %}<img class="flag-circle" src="https://hatscripts.github.io/circle-flags/flags/{{ p_cc }}.svg" alt="{{ p_cc|upper }}" loading="lazy" onerror="this.remove()">{% endif %}Proxy</span>
                                 {% else %}
-                                    <span class="badge badge-neutral">Proxy (Off)</span>
+                                    <span class="badge badge-neutral" style="display: inline-flex; align-items: center; gap: 5px;">{% if p_cc|length == 2 %}<img class="flag-circle" src="https://hatscripts.github.io/circle-flags/flags/{{ p_cc }}.svg" alt="{{ p_cc|upper }}" loading="lazy" onerror="this.remove()">{% endif %}Proxy (Off)</span>
                                 {% endif %}
                             {% else %}
                                 <span class="badge badge-neutral">Direct</span>
