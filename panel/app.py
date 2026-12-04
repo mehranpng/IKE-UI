@@ -78,7 +78,7 @@ def get_persistent_secret_key():
 
 get_secret_key = get_persistent_secret_key
 
-APP_VERSION = "1.10.2"
+APP_VERSION = "1.11.0"
 
 SUB_SESSION_LIFETIME = 3 * 24 * 3600
 
