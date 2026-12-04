@@ -2780,13 +2780,14 @@ def sub_portal():
                 cursor = conn.cursor()
                 cursor.execute("SELECT * FROM users WHERE id = ?", (sub_id,))
                 row = cursor.fetchone()
+                proxies_map = get_proxies_map(cursor) if row else {}
                 conn.close()
                 if row and row["username"] == sub_user:
                     expected_hash = hashlib.sha256(str(row["password"]).encode("utf-8")).hexdigest()
                     if hmac.compare_digest(expected_hash, sub_auth_hash):
                         is_valid = True
                         online = get_online_users()
-                        user_data = format_user_payload(dict(row), online)
+                        user_data = format_user_payload(dict(row), online, proxies_map)
             except Exception:
                 is_valid = False
 

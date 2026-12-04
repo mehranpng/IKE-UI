@@ -508,6 +508,21 @@
                     </div>
 
                     <div class="sub-info-row">
+                        <span class="sub-info-label">Routing</span>
+                        <span class="sub-info-val">
+                            {% if user.has_proxy %}
+                                {% if user.proxy_enabled %}
+                                    <span class="badge" style="background: rgba(0, 240, 255, 0.12); color: var(--accent-cyan); border-color: rgba(0, 240, 255, 0.35);">Proxy</span>
+                                {% else %}
+                                    <span class="badge badge-neutral">Proxy (Off)</span>
+                                {% endif %}
+                            {% else %}
+                                <span class="badge badge-neutral">Direct</span>
+                            {% endif %}
+                        </span>
+                    </div>
+
+                    <div class="sub-info-row">
                         <span class="sub-info-label">Last Connected IP</span>
                         <span class="sub-info-val" style="color: var(--accent-cyan);">
                             {{ user.last_ip or '--' }}
