@@ -1441,7 +1441,7 @@ body.modal-open {
 }
 
 .api-stat-item {
-    background: #141622;
+    background: var(--bg-input);
     border: 1px solid var(--border-subtle);
     border-radius: var(--radius-sm);
     padding: 0.6rem 0.85rem;
@@ -3809,4 +3809,26 @@ input:focus, select:focus, textarea:focus, .search-input:focus {
 .btn-success:hover:not(:disabled) {
     background: rgba(0, 229, 153, 0.22);
     border-color: rgba(0, 229, 153, 0.45);
+}
+
+
+/* Circular Country Flags */
+.flag-circle {
+    width: 14px;
+    height: 14px;
+    border-radius: 50%;
+    object-fit: cover;
+    flex-shrink: 0;
+    display: inline-block;
+    vertical-align: middle;
+}
+.proxy-badge,
+.proxy-inline-status {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+}
+.proxy-badge .flag-circle {
+    width: 13px;
+    height: 13px;
 }

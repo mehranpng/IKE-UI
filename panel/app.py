@@ -1113,11 +1113,17 @@ def init_db():
             is_active INTEGER DEFAULT 1,
             last_check_status TEXT DEFAULT '',
             last_check_ip TEXT DEFAULT '',
+            last_check_country TEXT DEFAULT '',
             last_check_latency_ms INTEGER DEFAULT 0,
             last_check_at TEXT,
             created_at TEXT NOT NULL
         )
         """)
+
+        try:
+            cursor.execute("ALTER TABLE proxies ADD COLUMN last_check_country TEXT DEFAULT ''")
+        except Exception:
+            pass
 
         cursor.execute("""
         CREATE TABLE IF NOT EXISTS traffic_accounting (
@@ -2596,7 +2602,7 @@ def get_proxies_map(cursor=None):
         if cursor is None:
             own_conn = get_db()
             cursor = own_conn.cursor()
-        cursor.execute("SELECT id, name, protocol, host, port, is_active FROM proxies ORDER BY id DESC")
+        cursor.execute("SELECT id, name, protocol, host, port, is_active, last_check_country FROM proxies ORDER BY id DESC")
         return {row["id"]: dict(row) for row in cursor.fetchall()}
     except Exception:
         return {}
@@ -2704,6 +2710,7 @@ def format_user_payload(u, online, proxies_map=None):
     proxy_info = (proxies_map or {}).get(proxy_id) if proxy_id else None
     has_proxy = bool(proxy_info is not None)
     proxy_enabled = bool(proxy_info and int(proxy_info.get("is_active", 0) or 0) == 1)
+    proxy_country = str((proxy_info or {}).get("last_check_country") or "").strip().upper()
 
     return {
         "id": u_id,
@@ -2727,6 +2734,7 @@ def format_user_payload(u, online, proxies_map=None):
         "note": note,
         "has_proxy": has_proxy,
         "proxy_enabled": proxy_enabled,
+        "proxy_country": proxy_country,
         "portal_url": f"{get_public_base_url()}/sub?u={quote(str(uname))}",
         "live_net": live_net
     }
@@ -3224,10 +3232,11 @@ def sse_stream():
     response.headers["Connection"] = "keep-alive"
     return response
 
-def _save_user_proxy(cursor, user_id, username, raw_proxy):
+def _save_user_proxy(cursor, user_id, username, raw_proxy, proxy_country=""):
     parsed, err = parse_proxy_input(raw_proxy)
     if err:
         return False, err
+    cc = str(proxy_country or "").strip().upper()[:2]
     cursor.execute("SELECT proxy_id FROM users WHERE id = ?", (user_id,))
     u_row = cursor.fetchone()
     existing_pid = u_row["proxy_id"] if u_row and "proxy_id" in u_row.keys() else None
@@ -3238,14 +3247,14 @@ def _save_user_proxy(cursor, user_id, username, raw_proxy):
         if cursor.fetchone():
             cursor.execute("""
                 UPDATE proxies
-                SET name = ?, protocol = ?, host = ?, port = ?, username = ?, password = ?, is_active = 1
+                SET name = ?, protocol = ?, host = ?, port = ?, username = ?, password = ?, is_active = 1, last_check_country = ?
                 WHERE id = ?
-            """, (pname, parsed["protocol"], parsed["host"], parsed["port"], parsed["username"], parsed["password"], existing_pid))
+            """, (pname, parsed["protocol"], parsed["host"], parsed["port"], parsed["username"], parsed["password"], cc, existing_pid))
             return True, None
     cursor.execute("""
-        INSERT INTO proxies (name, protocol, host, port, username, password, is_active, created_at)
-        VALUES (?, ?, ?, ?, ?, ?, 1, ?)
-    """, (pname, parsed["protocol"], parsed["host"], parsed["port"], parsed["username"], parsed["password"], now_str))
+        INSERT INTO proxies (name, protocol, host, port, username, password, is_active, last_check_country, created_at)
+        VALUES (?, ?, ?, ?, ?, ?, 1, ?, ?)
+    """, (pname, parsed["protocol"], parsed["host"], parsed["port"], parsed["username"], parsed["password"], cc, now_str))
     new_pid = cursor.lastrowid
     cursor.execute("UPDATE users SET proxy_id = ? WHERE id = ?", (new_pid, user_id))
     return True, None
@@ -3351,8 +3360,10 @@ def add_user():
         """, (username, password, max_traffic_gb, created_at, expire_date, note, max_devices))
         user_id = cursor.lastrowid
         has_proxy = False
+        proxy_country = ""
         if raw_proxy:
-            ok_p, err_p = _save_user_proxy(cursor, user_id, username, raw_proxy)
+            proxy_country = str(request.form.get("proxy_country") or "").strip().upper()[:2]
+            ok_p, err_p = _save_user_proxy(cursor, user_id, username, raw_proxy, proxy_country)
             if not ok_p:
                 conn.rollback()
                 conn.close()
@@ -3385,7 +3396,8 @@ def add_user():
                 "max_devices": max_devices,
                 "note": note,
                 "has_proxy": has_proxy,
-                "proxy_enabled": has_proxy
+                "proxy_enabled": has_proxy,
+                "proxy_country": proxy_country
             })
 
         flash(f"User '{username}' added successfully!", "success")
@@ -3503,7 +3515,7 @@ def edit_user(user_id):
                 return jsonify({"success": False, "error": msg}), 400
             flash(msg, "danger")
             return redirect(url_for("dashboard"))
-        ok_p, proxy_err = _save_user_proxy(cursor, user_id, user["username"], raw_proxy)
+        ok_p, proxy_err = _save_user_proxy(cursor, user_id, user["username"], raw_proxy, request.form.get("proxy_country") or "")
         if not ok_p:
             conn.close()
             if is_ajax:
@@ -3520,7 +3532,7 @@ def edit_user(user_id):
 
     cursor.execute(query, params)
     cursor.execute("""
-        SELECT u.proxy_id, p.is_active AS proxy_active
+        SELECT u.proxy_id, p.is_active AS proxy_active, p.last_check_country AS proxy_country
         FROM users u
         LEFT JOIN proxies p ON u.proxy_id = p.id
         WHERE u.id = ?
@@ -3528,6 +3540,7 @@ def edit_user(user_id):
     p_row = cursor.fetchone()
     has_proxy = bool(p_row and p_row["proxy_id"] and p_row["proxy_active"] is not None)
     proxy_enabled = bool(has_proxy and int(p_row["proxy_active"] or 0) == 1)
+    proxy_country = str(p_row["proxy_country"] or "").strip().upper() if has_proxy and p_row["proxy_country"] else ""
     conn.commit()
     conn.close()
 
@@ -3555,7 +3568,8 @@ def edit_user(user_id):
             "max_devices": max_devices,
             "note": note,
             "has_proxy": has_proxy,
-            "proxy_enabled": proxy_enabled
+            "proxy_enabled": proxy_enabled,
+            "proxy_country": proxy_country
         })
 
     flash(f"User '{user['username']}' updated successfully!", "success")
@@ -3583,11 +3597,12 @@ def test_user_proxy(user_id):
     )
     now_str = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
     if result.get("success"):
+        cc = str(result.get("country") or "").strip().upper()[:2]
         cursor.execute("""
             UPDATE proxies
-            SET last_check_status = 'ok', last_check_ip = ?, last_check_latency_ms = ?, last_check_at = ?
+            SET last_check_status = 'ok', last_check_ip = ?, last_check_country = ?, last_check_latency_ms = ?, last_check_at = ?
             WHERE id = ?
-        """, (result["ip"], result["latency_ms"], now_str, row["id"]))
+        """, (result["ip"], cc, result["latency_ms"], now_str, row["id"]))
     else:
         cursor.execute("""
             UPDATE proxies

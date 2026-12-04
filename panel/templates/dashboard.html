@@ -58,7 +58,7 @@
                 <div class="sys-card">
                     <div class="sys-header">
                         <span class="sys-title">
-                            {% include 'icons/cpu.svg' %}
+                            {% include 'icons/plumpy-cpu.svg' %}
                             CPU Load
                         </span>
                         <span class="sys-value" id="sysCpuVal">{{ sys.cpu_percent }}%</span>
@@ -74,7 +74,7 @@
                 <div class="sys-card">
                     <div class="sys-header">
                         <span class="sys-title">
-                            {% include 'icons/memory.svg' %}
+                            {% include 'icons/plumpy-memory.svg' %}
                             RAM
                         </span>
                         <span class="sys-value" id="sysRamVal">{{ sys.ram_percent }}%</span>
@@ -91,7 +91,7 @@
                 <div class="sys-card">
                     <div class="sys-header">
                         <span class="sys-title">
-                            {% include 'icons/hdd.svg' %}
+                            {% include 'icons/plumpy-hdd.svg' %}
                             Disk Storage
                         </span>
                         <span class="sys-value" id="sysDiskVal">{{ sys.disk_percent }}%</span>
@@ -108,7 +108,7 @@
                 <div class="sys-card">
                     <div class="sys-header">
                         <span class="sys-title">
-                            {% include 'icons/activity.svg' %}
+                            {% include 'icons/plumpy-activity.svg' %}
                             Live Network
                         </span>
                         <button type="button" class="btn-icon btn-info-net" id="btnLiveNetInfo" onclick="openLiveNetModal()" title="Live Network Speed" aria-label="Live Network Speed">
@@ -125,7 +125,7 @@
             <div class="stats-grid">
                 <div class="stat-card">
                     <div class="stat-icon icon-users">
-                        {% include 'icons/users.svg' %}
+                        {% include 'icons/plumpy-users.svg' %}
                     </div>
                     <div class="stat-details">
                         <h3>Total Accounts</h3>
@@ -135,7 +135,7 @@
 
                 <div class="stat-card">
                     <div class="stat-icon icon-active">
-                        {% include 'icons/check.svg' %}
+                        {% include 'icons/plumpy-active.svg' %}
                     </div>
                     <div class="stat-details">
                         <h3>Active Users</h3>
@@ -145,7 +145,7 @@
 
                 <div class="stat-card">
                     <div class="stat-icon icon-online">
-                        {% include 'icons/network.svg' %}
+                        {% include 'icons/plumpy-online.svg' %}
                     </div>
                     <div class="stat-details">
                         <h3>Online Users</h3>
@@ -155,7 +155,7 @@
 
                 <div class="stat-card">
                     <div class="stat-icon icon-traffic">
-                        {% include 'icons/database.svg' %}
+                        {% include 'icons/plumpy-database.svg' %}
                     </div>
                     <div class="stat-details">
                         <h3>Total Consumption</h3>
@@ -241,10 +241,11 @@
                                                 <span class="user-name">{{ u.username }}</span>
                                                 <span id="user-proxy-slot-{{ u.id }}">
                                                     {% if u_fmt and u_fmt.has_proxy %}
+                                                        {% set p_cc = (u_fmt.proxy_country or '')|trim|lower %}
                                                         {% if u_fmt.proxy_enabled %}
-                                                            <span class="proxy-badge">Proxy</span>
+                                                            <span class="proxy-badge">{% if p_cc|length == 2 %}<img class="flag-circle" src="https://hatscripts.github.io/circle-flags/flags/{{ p_cc }}.svg" alt="{{ p_cc|upper }}" loading="lazy" onerror="this.remove()">{% endif %}Proxy</span>
                                                         {% else %}
-                                                            <span class="proxy-badge proxy-badge-paused">Proxy (Off)</span>
+                                                            <span class="proxy-badge proxy-badge-paused">{% if p_cc|length == 2 %}<img class="flag-circle" src="https://hatscripts.github.io/circle-flags/flags/{{ p_cc }}.svg" alt="{{ p_cc|upper }}" loading="lazy" onerror="this.remove()">{% endif %}Proxy (Off)</span>
                                                         {% endif %}
                                                     {% endif %}
                                                 </span>
@@ -430,7 +431,8 @@
                             <label for="addRawProxy">Proxy (Optional)</label>
                             {% if proxy_engine_installed %}
                             <div class="proxy-input-row">
-                                <input type="text" id="addRawProxy" name="raw_proxy" placeholder="socks5://user:pass@host:port" autocomplete="off">
+                                <input type="text" id="addRawProxy" name="raw_proxy" placeholder="socks5://user:pass@host:port" autocomplete="off" oninput="const c=document.getElementById('addProxyCountry');if(c)c.value='';">
+                                <input type="hidden" id="addProxyCountry" name="proxy_country" value="">
                                 <button type="button" class="btn btn-secondary btn-sm" onclick="testRawProxyInput('addRawProxy', 'addProxyTestMsg', this)">Test</button>
                             </div>
                             <div id="addProxyTestMsg" class="proxy-inline-status" style="display: none;"></div>
@@ -635,6 +637,7 @@
                             <div id="editProxyInputWrap" style="display: none;">
                                 <div class="proxy-input-row">
                                     <input type="text" id="editRawProxy" name="raw_proxy" placeholder="socks5://user:pass@host:port" autocomplete="off" oninput="onEditProxyInput()">
+                                    <input type="hidden" id="editProxyCountry" name="proxy_country" value="">
                                     <button type="button" class="btn btn-secondary btn-sm" onclick="testRawProxyInput('editRawProxy', 'editProxyTestMsg', this)">Test</button>
                                 </div>
                             </div>
@@ -1166,12 +1169,19 @@
             clearAllErrors('#addUserForm');
         }
 
-        function setProxyStatusMsg(elId, ok, text) {
+        function getCountryFlagHtml(code) {
+            const cc = String(code || '').trim().toLowerCase();
+            if (!/^[a-z]{2}$/.test(cc)) return '';
+            return `<img class="flag-circle" src="https://hatscripts.github.io/circle-flags/flags/${cc}.svg" alt="${cc.toUpperCase()}" loading="lazy" onerror="this.remove()">`;
+        }
+
+        function setProxyStatusMsg(elId, ok, text, countryCode) {
             const el = document.getElementById(elId);
             if (!el) return;
-            el.style.display = 'block';
+            el.style.display = 'inline-flex';
             el.className = 'proxy-inline-status ' + (ok ? 'proxy-inline-ok' : 'proxy-inline-err');
-            el.textContent = text;
+            const flagHtml = ok ? getCountryFlagHtml(countryCode) : '';
+            el.innerHTML = `${flagHtml}<span>${escapeHtml(text)}</span>`;
         }
 
         async function testRawProxyInput(inputId, msgId, btn) {
@@ -1190,7 +1200,11 @@
                 });
                 const data = await res.json();
                 if (data.success) {
-                    setProxyStatusMsg(msgId, true, `✓ ${data.ip}${data.country ? ' (' + data.country + ')' : ''} · ${data.latency_ms}ms`);
+                    const cc = String(data.country || '').trim().toUpperCase();
+                    const hiddenId = inputId === 'addRawProxy' ? 'addProxyCountry' : 'editProxyCountry';
+                    const hiddenEl = document.getElementById(hiddenId);
+                    if (hiddenEl) hiddenEl.value = cc;
+                    setProxyStatusMsg(msgId, true, `${data.ip}${cc ? ' (' + cc + ')' : ''} · ${data.latency_ms}ms`, cc);
                 } else {
                     setProxyStatusMsg(msgId, false, data.error || 'Failed');
                 }
@@ -1211,7 +1225,9 @@
                 });
                 const data = await res.json();
                 if (data.success) {
-                    setProxyStatusMsg(msgId, true, `✓ ${data.ip}${data.country ? ' (' + data.country + ')' : ''} · ${data.latency_ms}ms`);
+                    const cc = String(data.country || '').trim().toUpperCase();
+                    setProxyStatusMsg(msgId, true, `${data.ip}${cc ? ' (' + cc + ')' : ''} · ${data.latency_ms}ms`, cc);
+                    if (cc) syncUserProxyRowState(userId, true, undefined, cc);
                 } else {
                     setProxyStatusMsg(msgId, false, data.error || 'Failed');
                 }
@@ -1224,32 +1240,37 @@
 
         const PROXY_ENGINE_INSTALLED = {{ 'true' if proxy_engine_installed else 'false' }};
 
-        function getProxyBadgeHtml(hasProxy, proxyEnabled) {
+        function getProxyBadgeHtml(hasProxy, proxyEnabled, proxyCountry) {
             if (!hasProxy) return '';
+            const flagHtml = getCountryFlagHtml(proxyCountry);
             return proxyEnabled
-                ? '<span class="proxy-badge">Proxy</span>'
-                : '<span class="proxy-badge proxy-badge-paused">Proxy (Off)</span>';
+                ? `<span class="proxy-badge">${flagHtml}Proxy</span>`
+                : `<span class="proxy-badge proxy-badge-paused">${flagHtml}Proxy (Off)</span>`;
         }
 
-        function syncUserProxyRowState(userId, hasProxy, proxyEnabled) {
+        function syncUserProxyRowState(userId, hasProxy, proxyEnabled, proxyCountry) {
             const uObj = Array.isArray(currentUsers) ? currentUsers.find(x => String(x.id) === String(userId)) : null;
+            const resolvedEnabled = proxyEnabled !== undefined ? Boolean(proxyEnabled) : (uObj ? Boolean(uObj.proxy_enabled) : true);
+            const resolvedCountry = proxyCountry !== undefined ? String(proxyCountry || '').trim().toUpperCase() : (uObj ? String(uObj.proxy_country || '').trim().toUpperCase() : '');
             if (uObj) {
                 uObj.has_proxy = Boolean(hasProxy);
-                uObj.proxy_enabled = Boolean(proxyEnabled);
+                uObj.proxy_enabled = resolvedEnabled;
+                uObj.proxy_country = hasProxy ? resolvedCountry : '';
             }
             if (activeInfoUserData && String(activeInfoUserData.id) === String(userId)) {
                 activeInfoUserData.has_proxy = Boolean(hasProxy);
-                activeInfoUserData.proxy_enabled = Boolean(proxyEnabled);
+                activeInfoUserData.proxy_enabled = resolvedEnabled;
+                activeInfoUserData.proxy_country = hasProxy ? resolvedCountry : '';
             }
             const slot = document.getElementById(`user-proxy-slot-${userId}`);
             if (slot) {
-                const html = getProxyBadgeHtml(hasProxy, proxyEnabled);
+                const html = getProxyBadgeHtml(hasProxy, resolvedEnabled, resolvedCountry);
                 if (slot.innerHTML !== html) slot.innerHTML = html;
             }
             const editBtn = document.getElementById(`user-edit-btn-${userId}`);
             if (editBtn) {
                 editBtn.dataset.hasProxy = hasProxy ? '1' : '0';
-                editBtn.dataset.proxyEnabled = proxyEnabled ? '1' : '0';
+                editBtn.dataset.proxyEnabled = resolvedEnabled ? '1' : '0';
             }
         }
 
@@ -1583,9 +1604,10 @@
             const infoProxyVal = document.getElementById('infoProxyVal');
             if (infoProxyVal) {
                 if (u.has_proxy) {
+                    const flagHtml = getCountryFlagHtml(u.proxy_country);
                     infoProxyVal.innerHTML = u.proxy_enabled
-                        ? '<span class="proxy-badge" style="margin-top: 0;">Proxy</span>'
-                        : '<span class="proxy-badge proxy-badge-paused" style="margin-top: 0;">Proxy (Off)</span>';
+                        ? `<span class="proxy-badge" style="margin-top: 0;">${flagHtml}Proxy</span>`
+                        : `<span class="proxy-badge proxy-badge-paused" style="margin-top: 0;">${flagHtml}Proxy (Off)</span>`;
                 } else {
                     infoProxyVal.innerText = 'Direct';
                 }
@@ -2051,7 +2073,7 @@
                         <div class="user-meta">
                             <div class="user-name-row">
                                 <span class="user-name">${escapeHtml(u.username)}</span>
-                                <span id="user-proxy-slot-${u.id}">${getProxyBadgeHtml(u.has_proxy, u.proxy_enabled)}</span>
+                                <span id="user-proxy-slot-${u.id}">${getProxyBadgeHtml(u.has_proxy, u.proxy_enabled, u.proxy_country)}</span>
                             </div>
                             ${u.note ? `<span class="user-note">${escapeHtml(u.note)}</span>` : ''}
                         </div>
@@ -2211,7 +2233,7 @@
                 }
             }
 
-            syncUserProxyRowState(u.id, u.has_proxy, u.proxy_enabled);
+            syncUserProxyRowState(u.id, u.has_proxy, u.proxy_enabled, u.proxy_country);
 
             return true;
         }
@@ -2451,7 +2473,7 @@
                 const res = await response.json();
 
                 if (res.success) {
-                    syncUserProxyRowState(currentEditUserId, Boolean(res.has_proxy), Boolean(res.proxy_enabled));
+                    syncUserProxyRowState(currentEditUserId, Boolean(res.has_proxy), Boolean(res.proxy_enabled), res.proxy_country);
                     fetchUsers(false);
 
                     if (res.password_changed) {
