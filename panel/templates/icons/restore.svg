@@ -1,7 +1,1 @@
-<svg class="icon" viewBox="0 0 24 24" aria-hidden="true">
-  <path d="M21,7V5c0-1.105-0.895-2-2-2H5C3.895,3,3,3.895,3,5v2c0,1.105,0.895,2,2,2c-1.105,0-2,0.895-2,2v2c0,1.105,0.895,2,2,2c-1.105,0-2,0.895-2,2v2c0,1.105,0.895,2,2,2h14c1.105,0,2-0.895,2-2v-2c0-1.105-0.895-2-2-2c1.105,0,2-0.895,2-2v-2c0-1.105-0.895-2-2-2C20.105,9,21,8.105,21,7z" opacity=".35" fill="currentColor" />
-  <path d="M16.695,18H18v4c0,1.105,0.895,2,2,2h0c1.105,0,2-0.895,2-2v-4h1.305c0.617,0,0.927-0.81,0.493-1.287l-3.085-3.39c-0.392-0.431-1.034-0.431-1.426,0l-3.085,3.39C15.768,17.19,16.079,18,16.695,18z" fill="currentColor" />
-  <polygon points="17.126,12.726 5,15 15.056,15" fill="currentColor" />
-  <path d="M21,7V6L5,9h14C20.105,9,21,8.105,21,7z" fill="currentColor" />
-  <path d="M16,19.906c-0.465-0.127-0.877-0.392-1.214-0.741L5,21h11V19.906z" fill="currentColor" />
-</svg>
+<svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><ellipse cx="12" cy="5" rx="9" ry="3" /><path d="M3 12a9 3 0 0 0 5 2.69" /><path d="M21 9.3V5" /><path d="M3 5v14a9 3 0 0 0 6.47 2.88" /><path d="M12 12v4h4" /><path d="M13 20a5 5 0 0 0 9-3 4.5 4.5 0 0 0-4.5-4.5c-1.33 0-2.54.54-3.41 1.41L12 16" /></svg>

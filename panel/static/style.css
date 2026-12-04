@@ -1,22 +1,22 @@
 @import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap');
 
 :root {
-    --bg-main: #111318;
-    --bg-surface: #171a21;
-    --bg-card: #1d2029;
-    --bg-card-hover: #232733;
-    --bg-input: #14171d;
+    --bg-main: #090a0d;
+    --bg-surface: #0f1116;
+    --bg-card: #13161d;
+    --bg-card-hover: #191d26;
+    --bg-input: #0c0e13;
 
-    --border-dark: rgba(255, 255, 255, 0.08);
-    --border-subtle: rgba(255, 255, 255, 0.08);
-    --border-hover: rgba(255, 255, 255, 0.14);
+    --border-dark: rgba(255, 255, 255, 0.09);
+    --border-subtle: rgba(255, 255, 255, 0.09);
+    --border-hover: rgba(255, 255, 255, 0.16);
     --border-width: 1px;
 
-    --shadow-xs: 0 1px 2px rgba(0, 0, 0, 0.24);
-    --shadow-sm: 0 2px 6px rgba(0, 0, 0, 0.28);
-    --shadow-md: 0 6px 16px rgba(0, 0, 0, 0.32);
-    --shadow-lg: 0 12px 28px rgba(0, 0, 0, 0.38);
-    --shadow-xl: 0 20px 44px rgba(0, 0, 0, 0.45);
+    --shadow-xs: none;
+    --shadow-sm: none;
+    --shadow-md: none;
+    --shadow-lg: none;
+    --shadow-xl: none;
 
     --primary: #6d7cff;
     --primary-hover: #7f8dff;
@@ -3611,30 +3611,65 @@ body {
 }
 
 .navbar, .api-doc-header {
-    background: rgba(23, 26, 33, 0.85);
+    background: rgba(15, 17, 22, 0.88);
     backdrop-filter: blur(12px);
     -webkit-backdrop-filter: blur(12px);
     border-bottom: 1px solid var(--border-subtle);
-    box-shadow: none;
+    box-shadow: none !important;
+}
+
+/* Uniform boxed header buttons */
+.navbar .nav-actions .btn,
+.navbar .nav-actions .btn-github,
+.navbar .nav-actions .btn-icon,
+.sub-navbar .btn,
+.api-doc-header .btn {
+    background: #13161d;
+    border: 1px solid rgba(255, 255, 255, 0.11);
+    border-radius: 8px;
+    color: var(--text-primary);
+    box-shadow: none !important;
+    transform: none !important;
+    transition: background-color 150ms ease, border-color 150ms ease;
+}
+
+.navbar .nav-actions .btn:hover,
+.navbar .nav-actions .btn-github:hover,
+.navbar .nav-actions .btn-icon:hover,
+.sub-navbar .btn:hover,
+.api-doc-header .btn:hover {
+    background: #1c202b;
+    border-color: rgba(255, 255, 255, 0.2);
+    box-shadow: none !important;
+    transform: none !important;
 }
 
 .card, .stat-card, .settings-card, .api-doc-card, .api-endpoint-card, .login-card, .modal-content, .proxy-card, .account-overview-card, .user-live-net-card, .reset-traffic-card, .toggle-card, .sys-card {
     border: 1px solid var(--border-subtle);
-    box-shadow: var(--shadow-sm);
-    transition: border-color 150ms ease, background-color 150ms ease, box-shadow 150ms ease;
+    box-shadow: none !important;
+    transition: border-color 150ms ease, background-color 150ms ease;
 }
 
-.btn {
-    border: 1px solid transparent;
-    box-shadow: none;
+.card:hover, .stat-card:hover, .sys-card:hover, .settings-card:hover {
+    box-shadow: none !important;
+    transform: none !important;
+}
+
+.btn, .btn-icon, .btn-preset, .page-btn, .stepper-btn {
+    box-shadow: none !important;
     font-weight: 500;
     transition: background-color 150ms ease, border-color 150ms ease, color 150ms ease, opacity 150ms ease;
+}
+
+.btn:hover, .btn:active, .btn-icon:hover, .btn-icon:active, .btn-preset:hover, .btn-preset:active, .page-btn:hover, .page-btn:active {
+    box-shadow: none !important;
+    transform: none !important;
 }
 
 .btn-primary {
     background: var(--primary);
     color: #ffffff;
-    border-color: transparent;
+    border: 1px solid transparent;
 }
 .btn-primary:hover:not(:disabled) {
     background: var(--primary-hover);
@@ -3650,6 +3685,16 @@ body {
 }
 .btn-secondary:hover:not(:disabled) {
     background: rgba(255, 255, 255, 0.09);
+    border-color: var(--border-hover);
+}
+
+.btn-outline {
+    background: rgba(255, 255, 255, 0.04);
+    color: var(--text-primary);
+    border: 1px solid var(--border-subtle);
+}
+.btn-outline:hover:not(:disabled) {
+    background: rgba(255, 255, 255, 0.08);
     border-color: var(--border-hover);
 }
 
@@ -3678,23 +3723,33 @@ input[type="text"], input[type="password"], input[type="number"], input[type="em
     background: var(--bg-input);
     color: var(--text-primary);
     border-radius: var(--radius-sm);
-    box-shadow: none;
-    transition: border-color 150ms ease, box-shadow 150ms ease;
+    box-shadow: none !important;
+    transition: border-color 150ms ease;
 }
 
 input:focus, select:focus, textarea:focus, .search-input:focus {
     outline: none;
     border-color: var(--primary);
-    box-shadow: 0 0 0 3px rgba(109, 124, 255, 0.2);
+    box-shadow: none !important;
 }
 
-/* Plumpy Icon sizing */
+/* Crisp Lucide Icon sizing & contrast */
 .icon {
     width: 16px;
     height: 16px;
     display: inline-block;
     vertical-align: middle;
     flex-shrink: 0;
+    opacity: 1;
+    color: inherit;
+}
+.sort-icon .icon {
+    width: 13px;
+    height: 13px;
+}
+.stat-icon .icon {
+    width: 20px;
+    height: 20px;
 }
 .icon-sm {
     width: 14px;

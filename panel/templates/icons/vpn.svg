@@ -1,8 +1,1 @@
-<svg class="icon" viewBox="0 0 24 24" aria-hidden="true">
-  <rect width="3" height="4" x="10.5" y="16" fill="currentColor" />
-  <path d="M19.5,22h-15C3.671,22,3,21.329,3,20.5S3.671,19,4.5,19h15c0.829,0,1.5,0.671,1.5,1.5S20.329,22,19.5,22z" fill="currentColor" />
-  <path d="M18,16H6c-1.657,0-3-1.343-3-3V5c0-1.657,1.343-3,3-3h12c1.657,0,3,1.343,3,3v8 C21,14.657,19.657,16,18,16z" opacity=".35" fill="currentColor" />
-  <path d="M15,11.478c0,0.462,0.558,0.695,0.887,0.37l2.336-2.314c0.297-0.294,0.297-0.775,0-1.069l-2.336-2.314 C15.558,5.826,15,6.059,15,6.522V11.478z" fill="currentColor" />
-  <path d="M9,11.478c0,0.462-0.558,0.695-0.887,0.37L5.777,9.535C5.48,9.24,5.48,8.76,5.777,8.465l2.336-2.314 C8.442,5.826,9,6.059,9,6.522V11.478z" fill="currentColor" />
-  <path d="M16,10H9c-0.552,0-1-0.448-1-1v0c0-0.552,0.448-1,1-1h7c0.552,0,1,0.448,1,1v0C17,9.552,16.552,10,16,10z" fill="currentColor" />
-</svg>
+<svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1z" /><path d="m9 12 2 2 4-4" /></svg>

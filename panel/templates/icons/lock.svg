@@ -1,5 +1,1 @@
-<svg class="icon" viewBox="0 0 24 24" aria-hidden="true">
-  <circle cx="12" cy="14" r="9" opacity=".35" fill="currentColor" />
-  <path d="M12,12c-1.105,0-2,0.895-2,2s0.895,2,2,2s2-0.895,2-2S13.105,12,12,12z" fill="currentColor" />
-  <path d="M8.006,5.944C8.036,3.761,9.81,2,12,2s3.964,1.761,3.994,3.944C16.725,6.307,17.398,6.766,18,7.305V6c0-3.314-2.686-6-6-6S6,2.686,6,6v1.305C6.602,6.766,7.275,6.307,8.006,5.944z" fill="currentColor" />
-</svg>
+<svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect width="18" height="11" x="3" y="11" rx="2" ry="2" /><path d="M7 11V7a5 5 0 0 1 10 0v4" /></svg>

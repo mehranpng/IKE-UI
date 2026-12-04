@@ -1,3 +1,1 @@
-<svg class="icon" viewBox="0 0 24 24" aria-hidden="true">
-  <path d="M21.947,7.974c0.057-1.01-0.652-1.937-1.651-2.102C16.145,5.189,16.464,2,12,2C7.536,2,7.855,5.189,3.704,5.872C2.705,6.036,1.996,6.963,2.053,7.974C2.481,15.604,5.534,19.229,12,22C18.466,19.229,21.519,15.604,21.947,7.974z" opacity=".35" fill="currentColor" />
-</svg>
+<svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1z" /></svg>
