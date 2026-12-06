@@ -150,15 +150,16 @@
 
                     <div id="updateAvailableSection" style="{% if update_available %}display: block;{% else %}display: none;{% endif %}">
                         <div class="update-status-highlight update-available">
-                            <div style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 0.75rem;">
+                            <div style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 0.85rem;">
                                 <div>
-                                    <div style="font-weight: 700; font-size: 0.95rem; color: var(--text-primary); display: flex; align-items: center; gap: 0.5rem;">
-                                        {% include 'icons/warning.svg' %}
+                                    <div style="font-weight: 700; font-size: 0.94rem; color: var(--text-primary); display: flex; align-items: center; gap: 0.5rem;">
+                                        {% include 'icons/rocket.svg' %}
                                         <span id="updateTargetVersionTitle">IKE-UI v{{ latest_version }}{% if is_newer_commit and latest_commit %} ({{ latest_commit }}){% endif %}</span>
-                                        <span class="settings-badge-cyan">Official Stable</span>
                                     </div>
-                                    <div style="font-size: 0.8rem; color: var(--text-secondary); margin-top: 0.25rem;">
-                                        Installed: <code>v{{ app_version }}{% if current_commit %} ({{ current_commit }}){% endif %}</code> &rarr; Target: <code>v<span id="updateTargetVersionText">{{ latest_version }}{% if is_newer_commit and latest_commit %} ({{ latest_commit }}){% endif %}</span></code>
+                                    <div style="display: flex; align-items: center; gap: 0.45rem; font-size: 0.78rem; color: var(--text-secondary); margin-top: 0.4rem; flex-wrap: wrap;">
+                                        <span class="update-version-pill" style="padding: 2px 7px; font-size: 0.75rem;">v{{ app_version }}{% if current_commit %} ({{ current_commit }}){% endif %}</span>
+                                        <span style="color: var(--text-muted);">&rarr;</span>
+                                        <span class="update-version-pill target" style="padding: 2px 7px; font-size: 0.75rem;">v<span id="updateTargetVersionText">{{ latest_version }}{% if is_newer_commit and latest_commit %} ({{ latest_commit }}){% endif %}</span></span>
                                     </div>
                                 </div>
                                 <button type="button" class="btn btn-primary" id="btnOpenUpdateModal" onclick="openUpdateModal()">
@@ -180,7 +181,7 @@
                                 <span class="btn-spinner" aria-hidden="true"></span>
                                 <span style="font-weight: 700; font-size: 0.88rem; color: var(--text-primary);" id="updateCurrentStepText">Updating panel...</span>
                             </div>
-                            <span style="font-family: var(--font-mono); font-weight: 700; font-size: 0.84rem; color: var(--accent-cyan);" id="updatePercentText">0%</span>
+                            <span style="font-family: var(--font-mono); font-weight: 700; font-size: 0.84rem; color: var(--text-primary);" id="updatePercentText">0%</span>
                         </div>
                         <div class="update-progress-bar-wrap">
                             <div class="update-progress-bar-fill" id="updateProgressBarFill"></div>
@@ -737,7 +738,7 @@
     </div>
 
     <div id="updateModal" class="modal" role="dialog" aria-modal="true" aria-labelledby="updateModalTitle">
-        <div class="modal-content" style="max-width: 490px;">
+        <div class="modal-content" style="max-width: 440px;">
             <div class="modal-header">
                 <div style="display: flex; align-items: center; gap: 0.5rem;">
                     {% include 'icons/download.svg' %}
@@ -745,27 +746,18 @@
                 </div>
                 <button class="btn-close" type="button" onclick="closeUpdateModal()" aria-label="Close">&times;</button>
             </div>
-            <div class="modal-body" style="padding-top: 1.25rem;">
-                <p style="color: var(--text-primary); font-size: 0.9rem; line-height: 1.5; margin-bottom: 1rem;">
-                    Are you sure you want to update IKE-UI from <strong>v{{ app_version }}</strong> to <strong style="color: var(--accent-cyan);" id="modalTargetVersion">v{{ latest_version }}</strong>?
-                </p>
-
-                <div style="padding: 0.85rem 1rem; background: rgba(6, 182, 212, 0.08); border: 1px solid rgba(6, 182, 212, 0.25); border-radius: var(--radius-md); margin-bottom: 1.25rem;">
-                    <div style="display: flex; gap: 0.6rem; align-items: flex-start;">
-                        {% include 'icons/info.svg' %}
-                        <div style="font-size: 0.82rem; color: #cffafe; line-height: 1.45;">
-                            <strong>No VPN Interruption:</strong> Active VPN connections will NOT be dropped. Only the web panel interface service will restart for a few seconds.
-                        </div>
-                    </div>
+            <div class="modal-body" style="padding-top: 1.15rem;">
+                <div class="update-version-row">
+                    <span class="update-version-pill">v{{ app_version }}</span>
+                    <span style="color: var(--text-muted); font-weight: 700;">&rarr;</span>
+                    <span class="update-version-pill target" id="modalTargetVersion">v{{ latest_version }}</span>
                 </div>
 
-                <div style="font-size: 0.8rem; color: var(--text-secondary); line-height: 1.4;">
-                    During this automated process:
-                    <ul style="margin: 0.4rem 0 0 1.2rem; padding: 0;">
-                        <li>Latest official release is verified from GitHub</li>
-                        <li>Dependencies and migrations are updated</li>
-                        <li>Panel service is smoothly restarted</li>
-                    </ul>
+                <div class="update-safe-notice">
+                    {% include 'icons/check.svg' %}
+                    <div>
+                        <strong style="color: var(--text-primary);">No VPN Interruption:</strong> Active VPN connections will remain online. Only the web panel service restarts briefly.
+                    </div>
                 </div>
             </div>
             <div class="modal-footer">
