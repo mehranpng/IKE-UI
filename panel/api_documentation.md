@@ -40,6 +40,13 @@ The full `sk-` key is shown only once when an administrator creates it. Store it
 | POST | `/users/{id}/status` | Enable or disable a user. |
 | POST | `/users/{id}/reset-traffic` | Reset consumed traffic for a user back to 0. |
 | DELETE | `/users/{id}` | Delete user and disconnect active sessions. |
+| GET | `/proxy/engine` | Get sing-box proxy engine installation status and version. |
+| POST | `/proxy/engine/install` | Install or update the sing-box proxy engine binary. |
+| POST | `/proxy/test` | Test a raw proxy URI (`socks5://...` or `http://...`) before assigning. |
+| POST | `/users/{id}/proxy` | Assign or update a user's outbound proxy. |
+| POST | `/users/{id}/proxy/test` | Test a user's currently assigned proxy and update check metadata. |
+| POST | `/users/{id}/proxy/toggle` | Enable, disable, or toggle a user's assigned proxy. |
+| DELETE | `/users/{id}/proxy` | Remove a user's assigned proxy and revert to direct routing. |
 | GET | `/backup/users` | Download a users-only SQLite backup file. |
 | POST | `/restore/users` | Restore user accounts from an SQLite database backup file. |
 | GET | `/system/update/check` | Check GitHub for official stable releases. Query: `force`. |
@@ -110,10 +117,10 @@ Example response:
 curl -X POST 'https://your-domain.example/api/v1/users' \
   -H 'X-API-Key: sk-your-key' \
   -H 'Content-Type: application/json' \
-  -d '{"username":"alice","password":"strong-password","duration_days":30,"max_traffic_gb":100,"max_devices":3,"note":"Team A"}'
+  -d '{"username":"alice","password":"strong-password","duration_days":30,"max_traffic_gb":100,"max_devices":3,"note":"Team A","raw_proxy":"socks5://user:pass@1.2.3.4:1080","proxy_country":"DE"}'
 ```
 
-The response includes the new user and password so an integration can deliver credentials. Passwords are never returned by list/get. The `portal_url` always uses the public `/sub` path and never includes the panel secret path.
+The response includes the new user and password so an integration can deliver credentials. Passwords are never returned by list/get. The `portal_url` always uses the public `/sub` path and never includes the panel secret path. Optional `raw_proxy` and `proxy_country` assign an outbound proxy on creation (requires the proxy engine to be installed).
 
 Example response:
 
@@ -130,6 +137,9 @@ Example response:
     "expire_date": "2026-10-14 12:30:00",
     "max_devices": 3,
     "note": "Team A",
+    "has_proxy": true,
+    "proxy_enabled": true,
+    "proxy_country": "DE",
     "portal_url": "https://your-domain.example/sub?u=alice"
   }
 }
@@ -187,7 +197,7 @@ curl -X PATCH 'https://your-domain.example/api/v1/users/12' \
   -d '{"duration_days":60,"max_traffic_gb":200,"max_devices":4,"note":"Renewed"}'
 ```
 
-Supported fields: `password`, `duration_days`, `max_traffic_gb`, `max_devices`, `note`, and `is_active`. `duration_days: 0` means lifetime, `max_traffic_gb: 0` means unlimited, and devices are limited to 1–10. Usernames cannot be changed; create a new account instead.
+Supported fields: `password`, `duration_days`, `max_traffic_gb`, `max_devices`, `note`, `is_active`, `raw_proxy`, `proxy_country`, `proxy_enabled`, and `remove_proxy`. `duration_days: 0` means lifetime, `max_traffic_gb: 0` means unlimited, and devices are limited to 1–10. Usernames cannot be changed; create a new account instead. Pass `remove_proxy: true` to clear the user's proxy, or `proxy_enabled: false` to pause it.
 
 ## Change password
 
@@ -253,6 +263,93 @@ Example response:
 
 ```bash
 curl -X DELETE 'https://your-domain.example/api/v1/users/12' \
+  -H 'X-API-Key: sk-your-key'
+```
+
+## Proxy management
+
+Manage the `sing-box` outbound proxy engine, test proxy URIs, and assign, test, toggle, or remove per-user proxies.
+
+### Get proxy engine status
+
+```bash
+curl 'https://your-domain.example/api/v1/proxy/engine' \
+  -H 'X-API-Key: sk-your-key'
+```
+
+Example response:
+
+```json
+{
+  "success": true,
+  "engine": {
+    "installed": true,
+    "version": "1.11.4",
+    "path": "/usr/local/bin/sing-box"
+  }
+}
+```
+
+### Install proxy engine
+
+```bash
+curl -X POST 'https://your-domain.example/api/v1/proxy/engine/install' \
+  -H 'X-API-Key: sk-your-key'
+```
+
+### Test a raw proxy URI
+
+Validates and tests connectivity, exit IP, country code, and latency for a `socks5://` or `http://` proxy URI without saving it to a user.
+
+```bash
+curl -X POST 'https://your-domain.example/api/v1/proxy/test' \
+  -H 'X-API-Key: sk-your-key' \
+  -H 'Content-Type: application/json' \
+  -d '{"raw_proxy":"socks5://user:pass@1.2.3.4:1080"}'
+```
+
+Example response:
+
+```json
+{
+  "success": true,
+  "ip": "1.2.3.4",
+  "country": "DE",
+  "latency_ms": 142
+}
+```
+
+### Assign or update user proxy
+
+```bash
+curl -X POST 'https://your-domain.example/api/v1/users/12/proxy' \
+  -H 'X-API-Key: sk-your-key' \
+  -H 'Content-Type: application/json' \
+  -d '{"raw_proxy":"socks5://user:pass@1.2.3.4:1080","proxy_country":"DE"}'
+```
+
+### Test user's assigned proxy
+
+```bash
+curl -X POST 'https://your-domain.example/api/v1/users/12/proxy/test' \
+  -H 'X-API-Key: sk-your-key'
+```
+
+### Toggle user's proxy
+
+Pass an optional `enabled` boolean (`true` or `false`), or omit the body to flip the current state.
+
+```bash
+curl -X POST 'https://your-domain.example/api/v1/users/12/proxy/toggle' \
+  -H 'X-API-Key: sk-your-key' \
+  -H 'Content-Type: application/json' \
+  -d '{"enabled":false}'
+```
+
+### Remove user's proxy
+
+```bash
+curl -X DELETE 'https://your-domain.example/api/v1/users/12/proxy' \
   -H 'X-API-Key: sk-your-key'
 ```
 

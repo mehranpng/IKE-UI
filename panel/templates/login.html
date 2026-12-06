@@ -82,12 +82,17 @@
             if (!btn) return;
             if (on) {
                 if (!btn.dataset.origHtml) btn.dataset.origHtml = btn.innerHTML;
+                const rect = btn.getBoundingClientRect();
+                if (rect.height > 0) btn.style.minHeight = rect.height + 'px';
+                if (rect.width > 0) btn.style.minWidth = rect.width + 'px';
                 btn.disabled = true;
                 btn.classList.add('is-loading');
                 btn.innerHTML = '<span class="btn-spinner" aria-hidden="true"></span>';
             } else {
                 btn.disabled = false;
                 btn.classList.remove('is-loading');
+                btn.style.minHeight = '';
+                btn.style.minWidth = '';
                 if (btn.dataset.origHtml) {
                     btn.innerHTML = btn.dataset.origHtml;
                     delete btn.dataset.origHtml;

@@ -346,6 +346,74 @@
             </div>
 
             <div class="card settings-card">
+                <div class="card-header settings-header-flex">
+                    <div class="settings-header-title">
+                        <h2>Auto-Delete Inactive Users</h2>
+                        <p>Automatically remove disabled, expired, or data-depleted accounts after a retention period</p>
+                    </div>
+                    <label class="switch-toggle-lg">
+                        <input type="checkbox" id="autoDeleteInactiveToggle" {% if auto_delete_inactive_enabled %}checked{% endif %} onchange="onAutoDeleteToggleChange(this)">
+                        <span class="switch-slider"></span>
+                    </label>
+                </div>
+                <div class="card-body settings-card-body-stack">
+                    <div class="settings-status-box">
+                        <div class="settings-status-info">
+                            <div class="settings-status-text">
+                                <div class="settings-status-title" id="autoDeleteStatusTitle">
+                                    {% if auto_delete_inactive_enabled %}Auto-Delete Active ({{ auto_delete_inactive_days }} Day{{ 's' if auto_delete_inactive_days != 1 else '' }}){% else %}Auto-Delete Disabled{% endif %}
+                                </div>
+                                <div class="settings-status-desc" id="autoDeleteStatusSub">
+                                    {% if auto_delete_inactive_enabled %}Inactive accounts will be permanently removed {{ auto_delete_inactive_days }} day{{ 's' if auto_delete_inactive_days != 1 else '' }} after becoming inactive.{% else %}Inactive, expired, and depleted accounts are kept until removed manually.{% endif %}
+                                </div>
+                            </div>
+                        </div>
+                        <span id="autoDeleteStatusPill" class="status-pill {% if auto_delete_inactive_enabled %}status-active{% else %}status-disabled{% endif %}">
+                            <span class="status-dot"></span>
+                            <span id="autoDeleteStatusPillText">{% if auto_delete_inactive_enabled %}Active{% else %}Disabled{% endif %}</span>
+                        </span>
+                    </div>
+
+                    <div class="settings-row">
+                        <div class="settings-row-info">
+                            <div class="settings-row-label">
+                                {% include 'icons/clock.svg' %}
+                                <span class="settings-row-title">Retention Period (Days)</span>
+                                <span class="settings-badge-yellow">1 – 90 Days</span>
+                            </div>
+                            <div class="settings-row-desc">
+                                Applies to accounts disabled manually, expired by date, or out of traffic. Re-enabling an account resets its timer.
+                            </div>
+                            <div style="display: flex; flex-wrap: wrap; gap: 0.4rem; margin-top: 0.65rem;">
+                                <button type="button" class="btn-preset" onclick="setAutoDeletePreset(1)">1d</button>
+                                <button type="button" class="btn-preset" onclick="setAutoDeletePreset(7)">7d</button>
+                                <button type="button" class="btn-preset" onclick="setAutoDeletePreset(14)">14d</button>
+                                <button type="button" class="btn-preset" onclick="setAutoDeletePreset(30)">30d</button>
+                                <button type="button" class="btn-preset" onclick="setAutoDeletePreset(60)">60d</button>
+                                <button type="button" class="btn-preset" onclick="setAutoDeletePreset(90)">90d</button>
+                            </div>
+                        </div>
+                        <div class="settings-row-action" style="gap: 0.5rem;">
+                            <div class="number-stepper-wrap" style="width: 115px;">
+                                <input type="number" id="autoDeleteDaysInput" value="{{ auto_delete_inactive_days }}" min="1" max="90" step="1" aria-label="Retention days">
+                                <div class="stepper-controls">
+                                    <button type="button" class="stepper-btn" onclick="stepAutoDeleteDays(1)" title="Increase">
+                                        {% include 'icons/chevron-up.svg' %}
+                                    </button>
+                                    <button type="button" class="stepper-btn" onclick="stepAutoDeleteDays(-1)" title="Decrease">
+                                        {% include 'icons/chevron-down.svg' %}
+                                    </button>
+                                </div>
+                            </div>
+                            <button type="button" class="btn btn-primary" id="btnSaveAutoDeleteDays" onclick="saveAutoDeleteDays(this)">
+                                Save
+                            </button>
+                        </div>
+                    </div>
+                </div>
+            </div>
+
+            <div class="card settings-card">
                 <div class="card-header">
                     <h2>Admin Security & Panel Access</h2>
                     <p>Manage administrator credentials and web panel access path</p>
@@ -602,7 +670,7 @@
     </div>
 
     <div id="restoreModal" class="modal">
-        <div class="modal-content" style="max-width: 490px;">
+        <div class="modal-content" style="max-width: 460px;">
             <div class="modal-header">
                 <div style="display: flex; align-items: center; gap: 0.5rem;">
                     {% include 'icons/upload.svg' %}
@@ -610,35 +678,51 @@
                 </div>
                 <button class="btn-close" onclick="closeRestoreModal()">&times;</button>
             </div>
-            <div class="modal-body" style="padding-top: 1.25rem;">
+            <div class="modal-body" style="padding-top: 1.15rem;">
+                <input type="file" id="restoreFileInput" accept=".db,.sqlite,.sqlite3" style="display: none;" onchange="handleRestoreFileSelected(this.files)">
 
                 <div class="restore-dropzone" id="restoreDropzone" onclick="document.getElementById('restoreFileInput').click()">
-                    <input type="file" id="restoreFileInput" accept=".db,.sqlite,.sqlite3" style="display: none;" onchange="handleRestoreFileSelected(this.files)">
                     <div class="restore-dropzone-icon">
                         {% include 'icons/upload.svg' %}
                     </div>
-                    <div class="restore-dropzone-text" id="restoreDropzoneTitle">Click or drag & drop backup database (.db) here</div>
-                    <div class="restore-dropzone-sub" id="restoreDropzoneSub">Supports SQLite database backup files</div>
+                    <div class="restore-dropzone-text">Drop backup database or click to browse</div>
+                    <div class="restore-dropzone-sub">.db · .sqlite · .sqlite3</div>
                 </div>
 
-                <div id="restoreValidationStatus" style="display: none; margin-top: 1rem;"></div>
+                <div class="restore-file-card" id="restoreSelectedFileCard" style="display: none;">
+                    <div class="restore-file-icon">
+                        {% include 'icons/database.svg' %}
+                    </div>
+                    <div class="restore-file-meta">
+                        <div class="restore-file-name" id="restoreFileName">backup.db</div>
+                        <div class="restore-file-size" id="restoreFileSize">0 KB</div>
+                    </div>
+                    <span class="restore-file-badge checking" id="restoreFileBadge">
+                        <span class="spinner-sm"></span>
+                        <span>Checking...</span>
+                    </span>
+                    <button type="button" class="restore-file-clear" onclick="clearRestoreFile()" title="Choose another file" aria-label="Clear file">
+                        {% include 'icons/close.svg' %}
+                    </button>
+                </div>
 
-                <div id="restoreWarningBox" style="display: none; margin-top: 1rem; padding: 0.85rem 1rem; background: var(--danger-bg); border: 1.5px solid var(--danger); border-radius: var(--radius-md);">
-                    <div style="display: flex; gap: 0.6rem; align-items: flex-start;">
-                        {% include 'icons/warning.svg' %}
-                        <div style="font-size: 0.8rem; color: #ffccd1; line-height: 1.45;">
-                            <strong style="color: var(--text-primary);">Overwriting Warning:</strong> This operation will replace all existing users with the accounts from this backup file. All active sessions will be terminated. Admin accounts and panel settings will remain untouched.
-                        </div>
+                <div class="restore-notice danger" id="restoreErrorBox" style="display: none;">
+                    {% include 'icons/warning.svg' %}
+                    <div id="restoreErrorText">Invalid database file.</div>
+                </div>
+
+                <div class="restore-notice danger" id="restoreWarningBox" style="display: none;">
+                    {% include 'icons/warning.svg' %}
+                    <div>
+                        <strong style="color: var(--text-primary);">Existing users will be replaced</strong> and active VPN sessions terminated. Admin accounts and settings stay intact.
                     </div>
                 </div>
 
-                <div id="restoreConfirmSection" style="display: none; margin-top: 1.15rem;">
-                    <div class="form-group" style="margin-bottom: 0;">
-                        <label style="font-size: 0.82rem; color: var(--text-secondary); display: block; margin-bottom: 0.4rem;">
-                            To confirm, please type <strong style="color: var(--danger); font-family: var(--font-mono); letter-spacing: 0.05em;">RESTORE</strong> below:
-                        </label>
-                        <input type="text" id="restoreConfirmInput" placeholder="Type RESTORE to unlock" autocomplete="off" style="font-family: var(--font-mono); font-weight: 700; text-transform: uppercase;" oninput="checkRestoreConfirm()">
-                    </div>
+                <div class="restore-confirm-wrap" id="restoreConfirmSection" style="display: none;">
+                    <label for="restoreConfirmInput">
+                        Type <strong style="color: var(--danger); font-family: var(--font-mono);">RESTORE</strong> to confirm
+                    </label>
+                    <input type="text" id="restoreConfirmInput" placeholder="RESTORE" autocomplete="off" oninput="checkRestoreConfirm()">
                 </div>
 
             </div>
@@ -733,12 +817,17 @@
             if (!btn) return;
             if (on) {
                 if (!btn.dataset.origHtml) btn.dataset.origHtml = btn.innerHTML;
+                const rect = btn.getBoundingClientRect();
+                if (rect.height > 0) btn.style.minHeight = rect.height + 'px';
+                if (rect.width > 0) btn.style.minWidth = rect.width + 'px';
                 btn.disabled = true;
                 btn.classList.add('is-loading');
                 btn.innerHTML = '<span class="btn-spinner" aria-hidden="true"></span>';
             } else {
                 btn.disabled = false;
                 btn.classList.remove('is-loading');
+                btn.style.minHeight = '';
+                btn.style.minWidth = '';
                 if (btn.dataset.origHtml) {
                     btn.innerHTML = btn.dataset.origHtml;
                     delete btn.dataset.origHtml;
@@ -1140,24 +1229,23 @@
         let selectedRestoreFile = null;
         let isRestoreFileValid = false;
 
-        function openRestoreModal() {
+        function clearRestoreFile() {
             selectedRestoreFile = null;
             isRestoreFileValid = false;
             const fileInput = document.getElementById('restoreFileInput');
             if (fileInput) fileInput.value = '';
 
             const dropzone = document.getElementById('restoreDropzone');
-            const dropTitle = document.getElementById('restoreDropzoneTitle');
-            const dropSub = document.getElementById('restoreDropzoneSub');
-            if (dropzone) dropzone.classList.remove('has-file', 'drag-over');
-            if (dropTitle) dropTitle.innerText = 'Click or drag & drop backup database (.db) here';
-            if (dropSub) dropSub.innerText = 'Supports SQLite database backup files';
-
-            const statusEl = document.getElementById('restoreValidationStatus');
-            if (statusEl) {
-                statusEl.style.display = 'none';
-                statusEl.innerHTML = '';
+            if (dropzone) {
+                dropzone.style.display = 'block';
+                dropzone.classList.remove('drag-over');
             }
+
+            const fileCard = document.getElementById('restoreSelectedFileCard');
+            if (fileCard) fileCard.style.display = 'none';
+
+            const errBox = document.getElementById('restoreErrorBox');
+            if (errBox) errBox.style.display = 'none';
 
             const warnBox = document.getElementById('restoreWarningBox');
             if (warnBox) warnBox.style.display = 'none';
@@ -1170,10 +1258,13 @@
 
             const btnRestore = document.getElementById('btnExecuteRestore');
             if (btnRestore) {
+                setLoading(btnRestore, false);
                 btnRestore.disabled = true;
-                btnRestore.innerHTML = `{% include 'icons/check.svg' %} <span>Confirm & Restore</span>`;
             }
+        }
 
+        function openRestoreModal() {
+            clearRestoreFile();
             document.getElementById('restoreModal').style.display = 'flex';
             document.body.classList.add('modal-open');
         }
@@ -1181,8 +1272,7 @@
         function closeRestoreModal() {
             document.getElementById('restoreModal').style.display = 'none';
             document.body.classList.remove('modal-open');
-            selectedRestoreFile = null;
-            isRestoreFileValid = false;
+            clearRestoreFile();
         }
 
         function handleRestoreFileSelected(files) {
@@ -1191,70 +1281,64 @@
             const allowedExts = ['.db', '.sqlite', '.sqlite3'];
             const fileExt = '.' + file.name.split('.').pop().toLowerCase();
 
-            const statusEl = document.getElementById('restoreValidationStatus');
             const dropzone = document.getElementById('restoreDropzone');
-            const dropTitle = document.getElementById('restoreDropzoneTitle');
-            const dropSub = document.getElementById('restoreDropzoneSub');
+            const fileCard = document.getElementById('restoreSelectedFileCard');
+            const fileNameEl = document.getElementById('restoreFileName');
+            const fileSizeEl = document.getElementById('restoreFileSize');
+            const badgeEl = document.getElementById('restoreFileBadge');
+            const errBox = document.getElementById('restoreErrorBox');
+            const errText = document.getElementById('restoreErrorText');
             const warnBox = document.getElementById('restoreWarningBox');
             const confirmSec = document.getElementById('restoreConfirmSection');
             const btnRestore = document.getElementById('btnExecuteRestore');
 
+            if (dropzone) dropzone.style.display = 'none';
+            if (fileCard) fileCard.style.display = 'flex';
+            if (fileNameEl) fileNameEl.innerText = file.name;
+            if (fileSizeEl) fileSizeEl.innerText = `${(file.size / 1024).toFixed(1)} KB`;
+            if (warnBox) warnBox.style.display = 'none';
+            if (confirmSec) confirmSec.style.display = 'none';
+            if (btnRestore) btnRestore.disabled = true;
+
             if (!allowedExts.includes(fileExt)) {
                 selectedRestoreFile = null;
                 isRestoreFileValid = false;
-                if (dropzone) dropzone.classList.remove('has-file');
-                if (dropTitle) dropTitle.innerText = 'Click or drag & drop backup database (.db) here';
-                if (dropSub) dropSub.innerText = 'Supports SQLite database backup files';
-                if (warnBox) warnBox.style.display = 'none';
-                if (confirmSec) confirmSec.style.display = 'none';
-                if (btnRestore) btnRestore.disabled = true;
-
-                if (statusEl) {
-                    statusEl.style.display = 'block';
-                    statusEl.className = 'restore-status-box invalid';
-                    statusEl.innerHTML = `
-                        <div style="display: flex; align-items: flex-start; gap: 0.5rem;">
-                            {% include 'icons/warning.svg' %}
-                            <div>
-                                <strong style="color: var(--danger); font-size: 0.85rem; display: block;">Invalid File Type</strong>
-                                <span style="font-size: 0.78rem; color: #ffccd1;">Only SQLite database files (.db, .sqlite, .sqlite3) are accepted.</span>
-                            </div>
-                        </div>
-                    `;
+                if (badgeEl) {
+                    badgeEl.className = 'restore-file-badge invalid';
+                    badgeEl.innerHTML = '<span>Invalid</span>';
+                }
+                if (errBox && errText) {
+                    errText.innerText = 'Only SQLite database files (.db, .sqlite, .sqlite3) are accepted.';
+                    errBox.style.display = 'flex';
                 }
                 const fileInput = document.getElementById('restoreFileInput');
                 if (fileInput) fileInput.value = '';
                 return;
             }
 
+            if (errBox) errBox.style.display = 'none';
             selectedRestoreFile = file;
-
-            if (dropzone) dropzone.classList.add('has-file');
-            if (dropTitle) dropTitle.innerText = file.name;
-            if (dropSub) dropSub.innerText = `${(file.size / 1024).toFixed(1)} KB • Click to choose different file`;
-
             validateRestoreFile(file);
         }
 
         async function validateRestoreFile(file) {
-            const statusEl = document.getElementById('restoreValidationStatus');
+            const badgeEl = document.getElementById('restoreFileBadge');
+            const errBox = document.getElementById('restoreErrorBox');
+            const errText = document.getElementById('restoreErrorText');
             const warnBox = document.getElementById('restoreWarningBox');
             const confirmSec = document.getElementById('restoreConfirmSection');
             const confirmInput = document.getElementById('restoreConfirmInput');
             const btnRestore = document.getElementById('btnExecuteRestore');
 
-            statusEl.style.display = 'block';
-            statusEl.className = 'restore-status-box validating';
-            statusEl.innerHTML = `
-                <div style="display: flex; align-items: center; gap: 0.6rem;">
-                    <div class="spinner-sm"></div>
-                    <span>Validating database structure and integrity...</span>
-                </div>
-            `;
-            warnBox.style.display = 'none';
-            confirmSec.style.display = 'none';
-            confirmInput.value = '';
-            btnRestore.disabled = true;
+            if (badgeEl) {
+                badgeEl.className = 'restore-file-badge checking';
+                badgeEl.innerHTML = '<span class="spinner-sm"></span><span>Checking...</span>';
+            }
+            if (errBox) errBox.style.display = 'none';
+            if (warnBox) warnBox.style.display = 'none';
+            if (confirmSec) confirmSec.style.display = 'none';
+            if (confirmInput) confirmInput.value = '';
+            if (btnRestore) btnRestore.disabled = true;
             isRestoreFileValid = false;
 
             const formData = new FormData();
@@ -1273,39 +1357,34 @@
 
                 if (res.success) {
                     isRestoreFileValid = true;
-                    statusEl.className = 'restore-status-box valid';
-                    statusEl.innerHTML = `
-                        <div style="display: flex; align-items: center; gap: 0.5rem;">
-                            {% include 'icons/check.svg' %}
-                            <strong style="color: var(--success); font-size: 0.88rem;">Compatible Database Verified</strong>
-                            <span style="font-family: var(--font-mono); font-size: 0.75rem; background: var(--success-bg); color: var(--success); padding: 1px 7px; border-radius: var(--radius-sm); border: 1px solid rgba(0,245,155,0.3); margin-left: auto;">${res.user_count} User${res.user_count !== 1 ? 's' : ''}</span>
-                        </div>
-                    `;
-                    warnBox.style.display = 'block';
-                    confirmSec.style.display = 'block';
-                    confirmInput.focus();
+                    if (badgeEl) {
+                        badgeEl.className = 'restore-file-badge valid';
+                        badgeEl.innerHTML = `<span>${res.user_count} User${res.user_count !== 1 ? 's' : ''}</span>`;
+                    }
+                    if (warnBox) warnBox.style.display = 'flex';
+                    if (confirmSec) confirmSec.style.display = 'block';
+                    if (confirmInput) confirmInput.focus();
                 } else {
                     isRestoreFileValid = false;
-                    statusEl.className = 'restore-status-box invalid';
-                    statusEl.innerHTML = `
-                        <div style="display: flex; align-items: flex-start; gap: 0.5rem;">
-                            {% include 'icons/warning.svg' %}
-                            <div>
-                                <strong style="color: var(--danger); font-size: 0.85rem; display: block;">Validation Failed</strong>
-                                <span style="font-size: 0.78rem; color: #ffccd1;">${escapeHtml(res.error || 'The file is not a valid IKE-UI database.')}</span>
-                            </div>
-                        </div>
-                    `;
+                    if (badgeEl) {
+                        badgeEl.className = 'restore-file-badge invalid';
+                        badgeEl.innerHTML = '<span>Invalid</span>';
+                    }
+                    if (errBox && errText) {
+                        errText.innerText = res.error || 'The file is not a valid IKE-UI database.';
+                        errBox.style.display = 'flex';
+                    }
                 }
             } catch (err) {
                 isRestoreFileValid = false;
-                statusEl.className = 'restore-status-box invalid';
-                statusEl.innerHTML = `
-                    <div style="display: flex; align-items: center; gap: 0.5rem;">
-                        {% include 'icons/warning.svg' %}
-                        <span style="font-size: 0.8rem; color: #ffccd1;">Connection error during validation.</span>
-                    </div>
-                `;
+                if (badgeEl) {
+                    badgeEl.className = 'restore-file-badge invalid';
+                    badgeEl.innerHTML = '<span>Error</span>';
+                }
+                if (errBox && errText) {
+                    errText.innerText = 'Connection error during validation.';
+                    errBox.style.display = 'flex';
+                }
             }
         }
 
@@ -1354,13 +1433,11 @@
                     }, 1200);
                 } else {
                     showToast(res.error || 'Restore failed', 'error');
-                    btn.disabled = false;
-                    btn.innerHTML = `{% include 'icons/check.svg' %} <span>Confirm & Restore</span>`;
+                    setLoading(btn, false);
                 }
             } catch (err) {
                 showToast('Network error occurred during restore.', 'error');
-                btn.disabled = false;
-                btn.innerHTML = `{% include 'icons/check.svg' %} <span>Confirm & Restore</span>`;
+                setLoading(btn, false);
             }
         }
 
@@ -2020,6 +2097,103 @@
                     }
                 }
             }, 2000);
+        }
+
+        function stepAutoDeleteDays(delta) {
+            const inp = document.getElementById('autoDeleteDaysInput');
+            if (!inp) return;
+            const cur = parseInt(inp.value, 10) || 7;
+            inp.value = Math.max(1, Math.min(90, cur + delta));
+        }
+
+        function setAutoDeletePreset(days) {
+            const inp = document.getElementById('autoDeleteDaysInput');
+            if (inp) inp.value = days;
+        }
+
+        function updateAutoDeleteStatusUI(enabled, days) {
+            const toggle = document.getElementById('autoDeleteInactiveToggle');
+            const title = document.getElementById('autoDeleteStatusTitle');
+            const sub = document.getElementById('autoDeleteStatusSub');
+            const pill = document.getElementById('autoDeleteStatusPill');
+            const pillText = document.getElementById('autoDeleteStatusPillText');
+            const dayLabel = days === 1 ? 'Day' : 'Days';
+            const dayLower = days === 1 ? 'day' : 'days';
+
+            if (toggle) toggle.checked = !!enabled;
+            if (title) title.textContent = enabled ? `Auto-Delete Active (${days} ${dayLabel})` : 'Auto-Delete Disabled';
+            if (sub) sub.textContent = enabled
+                ? `Inactive accounts will be permanently removed ${days} ${dayLower} after becoming inactive.`
+                : 'Inactive, expired, and depleted accounts are kept until removed manually.';
+            if (pill) {
+                pill.className = 'status-pill ' + (enabled ? 'status-active' : 'status-disabled');
+            }
+            if (pillText) pillText.textContent = enabled ? 'Active' : 'Disabled';
+        }
+
+        async function submitAutoDeleteSetting(enabled, days, btn) {
+            if (btn) setLoading(btn, true);
+            try {
+                const res = await fetch(`${BASE_PATH}/settings/auto-delete-inactive`, {
+                    method: 'POST',
+                    headers: {
+                        'Content-Type': 'application/json',
+                        'X-Requested-With': 'XMLHttpRequest',
+                        'X-CSRFToken': CSRF_TOKEN
+                    },
+                    body: JSON.stringify({ enabled: !!enabled, days: days })
+                });
+                const data = await res.json();
+                if (data.success) {
+                    const inp = document.getElementById('autoDeleteDaysInput');
+                    if (inp) inp.value = data.days;
+                    updateAutoDeleteStatusUI(data.enabled, data.days);
+                    showToast(data.message || 'Auto-delete settings updated.', 'success');
+                } else {
+                    showToast(data.error || 'Failed to update auto-delete settings.', 'error');
+                    const toggle = document.getElementById('autoDeleteInactiveToggle');
+                    if (toggle && !btn) toggle.checked = !enabled;
+                }
+            } catch (err) {
+                showToast('Network error updating auto-delete settings.', 'error');
+                const toggle = document.getElementById('autoDeleteInactiveToggle');
+                if (toggle && !btn) toggle.checked = !enabled;
+            } finally {
+                if (btn) setLoading(btn, false);
+            }
+        }
+
+        function onAutoDeleteToggleChange(checkbox) {
+            const inp = document.getElementById('autoDeleteDaysInput');
+            const rawVal = inp ? String(inp.value).trim() : '7';
+            const days = /^\d+$/.test(rawVal) ? parseInt(rawVal, 10) : NaN;
+            if (checkbox.checked && (isNaN(days) || days < 1 || days > 90)) {
+                checkbox.checked = false;
+                showToast('Please enter a valid number of days between 1 and 90.', 'warning');
+                if (inp) inp.focus();
+                return;
+            }
+            const safeDays = (!isNaN(days) && days >= 1 && days <= 90) ? days : 7;
+            submitAutoDeleteSetting(checkbox.checked, safeDays, null);
+        }
+
+        function saveAutoDeleteDays(btn) {
+            const inp = document.getElementById('autoDeleteDaysInput');
+            const toggle = document.getElementById('autoDeleteInactiveToggle');
+            const rawVal = inp ? String(inp.value).trim() : '';
+            if (!/^\d+$/.test(rawVal)) {
+                showToast('Days must be a whole number between 1 and 90.', 'warning');
+                if (inp) inp.focus();
+                return;
+            }
+            const days = parseInt(rawVal, 10);
+            if (days < 1 || days > 90) {
+                showToast('Days must be between 1 and 90.', 'warning');
+                if (inp) inp.focus();
+                return;
+            }
+            const enabled = toggle ? toggle.checked : false;
+            submitAutoDeleteSetting(enabled, days, btn);
         }
 
         document.addEventListener('DOMContentLoaded', () => {

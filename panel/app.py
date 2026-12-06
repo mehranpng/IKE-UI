@@ -1077,7 +1077,8 @@ def init_db():
             is_active INTEGER DEFAULT 1,
             note TEXT DEFAULT '',
             last_online_at TEXT,
-            max_devices INTEGER DEFAULT 10
+            max_devices INTEGER DEFAULT 10,
+            inactive_since TEXT DEFAULT NULL
         )
         """)
 
@@ -1098,6 +1099,21 @@ def init_db():
 
         try:
             cursor.execute("ALTER TABLE users ADD COLUMN proxy_id INTEGER DEFAULT NULL")
+        except Exception:
+            pass
+
+        try:
+            cursor.execute("ALTER TABLE users ADD COLUMN inactive_since TEXT DEFAULT NULL")
+        except Exception:
+            pass
+
+        try:
+            backfill_now = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+            cursor.execute("""
+                UPDATE users
+                SET inactive_since = ?
+                WHERE is_active = 0 AND (inactive_since IS NULL OR inactive_since = '')
+            """, (backfill_now,))
         except Exception:
             pass
 
@@ -2128,6 +2144,7 @@ def reconcile_proxy_routing(online, users_rows, proxies_by_id):
 def accounting_daemon():
     global last_seen_child_bytes, accounting_state_loaded, accounting_startup_pending
     last_api_daemon_prune_time = 0
+    last_auto_delete_check_time = 0
     while not shutdown_event.is_set():
         try:
             vpn_enabled = (get_system_config("vpn_enabled", "1") == "1")
@@ -2236,7 +2253,7 @@ def accounting_daemon():
             last_seen_child_bytes.update(current_state)
             accounting_startup_pending = False
 
-            cursor.execute("SELECT id, username, max_traffic_gb, used_traffic_bytes, expire_date, is_active, max_devices, proxy_id FROM users")
+            cursor.execute("SELECT id, username, max_traffic_gb, used_traffic_bytes, expire_date, is_active, max_devices, proxy_id, inactive_since FROM users")
             users = cursor.fetchall()
             cursor.execute("SELECT id, name, protocol, host, port, username, password, is_active FROM proxies")
             proxies_by_id = {row["id"]: dict(row) for row in cursor.fetchall()}
@@ -2244,6 +2261,7 @@ def accounting_daemon():
             should_resync = False
             for u in users:
                 is_active = u["is_active"] if u["is_active"] is not None else 1
+                inactive_since_val = (u["inactive_since"] or "").strip() if "inactive_since" in u.keys() else ""
                 needs_disable = False
 
                 if u["expire_date"]:
@@ -2260,9 +2278,16 @@ def accounting_daemon():
                         needs_disable = True
 
                 if needs_disable and is_active == 1:
-                    cursor.execute("UPDATE users SET is_active = 0 WHERE id = ?", (u["id"],))
+                    cursor.execute(
+                        "UPDATE users SET is_active = 0, inactive_since = COALESCE(NULLIF(inactive_since, ''), ?) WHERE id = ?",
+                        (now_str, u["id"])
+                    )
                     should_resync = True
                     disconnect_user_sas(u["username"], online)
+                elif is_active == 0 and not inactive_since_val:
+                    cursor.execute("UPDATE users SET inactive_since = ? WHERE id = ?", (now_str, u["id"]))
+                elif is_active == 1 and inactive_since_val:
+                    cursor.execute("UPDATE users SET inactive_since = NULL WHERE id = ?", (u["id"],))
                 elif is_active == 1 and u["username"] in online:
 
                     user_max_dev = u["max_devices"] if u["max_devices"] is not None and u["max_devices"] > 0 else 10
@@ -2272,8 +2297,38 @@ def accounting_daemon():
                         user_max_dev = 10
                     disconnect_excess_sas(u["username"], user_max_dev, online)
 
+            auto_deleted_any = False
+            if now_ts - last_auto_delete_check_time >= 60:
+                last_auto_delete_check_time = now_ts
+                if get_system_config("auto_delete_inactive_enabled", "0") == "1":
+                    try:
+                        auto_del_days = int(get_system_config("auto_delete_inactive_days", "0"))
+                    except (ValueError, TypeError):
+                        auto_del_days = 0
+                    if 1 <= auto_del_days <= 90:
+                        cursor.execute("""
+                            SELECT id, username, inactive_since
+                            FROM users
+                            WHERE is_active = 0 AND inactive_since IS NOT NULL AND inactive_since != ''
+                        """)
+                        for candidate in cursor.fetchall():
+                            try:
+                                inact_dt = datetime.datetime.strptime(str(candidate["inactive_since"]).strip(), "%Y-%m-%d %H:%M:%S")
+                            except Exception:
+                                continue
+                            if now >= inact_dt + datetime.timedelta(days=auto_del_days):
+                                _clear_user_proxy(cursor, candidate["id"])
+                                cursor.execute("DELETE FROM users WHERE id = ?", (candidate["id"],))
+                                disconnect_user_sas(candidate["username"], online)
+                                should_resync = True
+                                auto_deleted_any = True
+                                print(f"[Auto-Delete] Removed inactive user '{candidate['username']}' (inactive since {candidate['inactive_since']}, limit {auto_del_days}d)")
+
             conn.commit()
             conn.close()
+
+            if auto_deleted_any:
+                invalidate_online_cache()
 
             if should_resync:
                 sync_ipsec_secrets()
@@ -3666,7 +3721,8 @@ def toggle_user(user_id):
     user = cursor.fetchone()
     if user:
         new_state = 0 if (user["is_active"] or 0) == 1 else 1
-        cursor.execute("UPDATE users SET is_active = ? WHERE id = ?", (new_state, user_id))
+        inactive_since_val = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S") if new_state == 0 else None
+        cursor.execute("UPDATE users SET is_active = ?, inactive_since = ? WHERE id = ?", (new_state, inactive_since_val, user_id))
         conn.commit()
         conn.close()
         sync_ipsec_secrets()
@@ -4038,7 +4094,10 @@ def public_api_add_user():
         if cursor.fetchone():
             return api_error(f"User '{username}' already exists.", 409)
         raw_proxy = str(data.get("raw_proxy") or "").strip()
+        proxy_country = str(data.get("proxy_country") or "").strip().upper()[:2]
         if raw_proxy:
+            if not get_proxy_engine_status()["installed"]:
+                return api_error("Proxy engine is not installed. Install it first via Settings or POST /api/v1/proxy/engine/install.", 400)
             _, proxy_err = parse_proxy_input(raw_proxy)
             if proxy_err:
                 return api_error(proxy_err, 400)
@@ -4047,7 +4106,7 @@ def public_api_add_user():
                         VALUES (?, ?, ?, 0, ?, ?, 1, ?, NULL, ?, NULL)""", (username, password, traffic, created_at, expire_date, note, max_devices))
         user_id = cursor.lastrowid
         if raw_proxy:
-            ok_p, err_p = _save_user_proxy(cursor, user_id, username, raw_proxy)
+            ok_p, err_p = _save_user_proxy(cursor, user_id, username, raw_proxy, proxy_country)
             if not ok_p:
                 conn.rollback()
                 return api_error(err_p, 400)
@@ -4075,19 +4134,41 @@ def public_api_edit_user(user_id):
     if username.lower() != user["username"].lower():
         return api_error("Username cannot be changed; create a new user instead.")
     is_active = user["is_active"]
+    inactive_since_val = user["inactive_since"] if "inactive_since" in user.keys() else None
     if "is_active" in data:
         is_active = 1 if bool(data["is_active"]) else 0
+        if is_active == 0:
+            if not (inactive_since_val or "").strip():
+                inactive_since_val = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        else:
+            inactive_since_val = None
     conn = get_db()
     cursor = conn.cursor()
     if data.get("remove_proxy") is True:
         _clear_user_proxy(cursor, user_id)
     elif str(data.get("raw_proxy") or "").strip():
-        ok_p, proxy_err = _save_user_proxy(cursor, user_id, user["username"], str(data.get("raw_proxy")).strip())
+        if not get_proxy_engine_status()["installed"]:
+            conn.close()
+            return api_error("Proxy engine is not installed. Install it first via Settings or POST /api/v1/proxy/engine/install.", 400)
+        proxy_country = str(data.get("proxy_country") or "").strip().upper()[:2]
+        ok_p, proxy_err = _save_user_proxy(cursor, user_id, user["username"], str(data.get("raw_proxy")).strip(), proxy_country)
         if not ok_p:
             conn.close()
             return api_error(proxy_err, 400)
-    cursor.execute("UPDATE users SET password = ?, max_traffic_gb = ?, expire_date = ?, note = ?, max_devices = ?, is_active = ? WHERE id = ?",
-                 (password, traffic, expire_date, note, max_devices, is_active, user_id))
+    if "proxy_enabled" in data and data.get("remove_proxy") is not True:
+        want_enabled = bool(data["proxy_enabled"])
+        cursor.execute("SELECT proxy_id FROM users WHERE id = ?", (user_id,))
+        u_prow = cursor.fetchone()
+        pid = u_prow["proxy_id"] if u_prow else None
+        if not pid:
+            conn.close()
+            return api_error("No proxy assigned to this user.", 400)
+        if want_enabled and not get_proxy_engine_status()["installed"]:
+            conn.close()
+            return api_error("Proxy engine is not installed. Install it first via Settings or POST /api/v1/proxy/engine/install.", 400)
+        cursor.execute("UPDATE proxies SET is_active = ? WHERE id = ?", (1 if want_enabled else 0, pid))
+    cursor.execute("UPDATE users SET password = ?, max_traffic_gb = ?, expire_date = ?, note = ?, max_devices = ?, is_active = ?, inactive_since = ? WHERE id = ?",
+                 (password, traffic, expire_date, note, max_devices, is_active, inactive_since_val, user_id))
     conn.commit()
     conn.close()
     sync_ipsec_secrets()
@@ -4131,7 +4212,11 @@ def public_api_change_status(user_id):
         return api_error("is_active is required.")
     is_active = 1 if bool(data["is_active"]) else 0
     conn = get_db()
-    conn.execute("UPDATE users SET is_active = ? WHERE id = ?", (is_active, user_id))
+    if is_active == 0:
+        now_str = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        conn.execute("UPDATE users SET is_active = 0, inactive_since = COALESCE(NULLIF(inactive_since, ''), ?) WHERE id = ?", (now_str, user_id))
+    else:
+        conn.execute("UPDATE users SET is_active = 1, inactive_since = NULL WHERE id = ?", (user_id,))
     conn.commit()
     conn.close()
     sync_ipsec_secrets()
@@ -4147,7 +4232,9 @@ def public_api_delete_user(user_id):
     if not user:
         return api_error("User not found.", 404)
     conn = get_db()
-    conn.execute("DELETE FROM users WHERE id = ?", (user_id,))
+    cursor = conn.cursor()
+    _clear_user_proxy(cursor, user_id)
+    cursor.execute("DELETE FROM users WHERE id = ?", (user_id,))
     conn.commit()
     conn.close()
     sync_ipsec_secrets()
@@ -4170,6 +4257,151 @@ def public_api_reset_traffic(user_id):
         "success": True,
         "message": f"Traffic usage for user '{user['username']}' has been reset to 0.",
         "user": api_user_payload(updated)
+    })
+
+@app.route("/api/v1/proxy/engine", methods=["GET"])
+@api_auth_required
+def public_api_proxy_engine():
+    return jsonify({"success": True, "engine": get_proxy_engine_status()})
+
+@app.route("/api/v1/proxy/engine/install", methods=["POST"])
+@api_auth_required
+def public_api_proxy_engine_install():
+    ok, msg = install_sing_box_binary()
+    status_code = 200 if ok else 500
+    return jsonify({"success": ok, "message": msg, "engine": get_proxy_engine_status()}), status_code
+
+@app.route("/api/v1/proxy/test", methods=["POST"])
+@api_auth_required
+def public_api_test_raw_proxy():
+    data = api_json_body()
+    raw_proxy = str(data.get("raw_proxy") or "").strip()
+    parsed, err = parse_proxy_input(raw_proxy)
+    if err:
+        return api_error(err, 400)
+    result = test_proxy_connection(
+        parsed["protocol"], parsed["host"], parsed["port"],
+        parsed["username"], parsed["password"]
+    )
+    return jsonify(result), (200 if result.get("success") else 400)
+
+@app.route("/api/v1/users/<int:user_id>/proxy", methods=["POST"])
+@api_auth_required
+def public_api_set_user_proxy(user_id):
+    user = api_user_by_id(user_id)
+    if not user:
+        return api_error("User not found.", 404)
+    if not get_proxy_engine_status()["installed"]:
+        return api_error("Proxy engine is not installed. Install it first via POST /api/v1/proxy/engine/install.", 400)
+    data = api_json_body()
+    raw_proxy = str(data.get("raw_proxy") or "").strip()
+    if not raw_proxy:
+        return api_error("raw_proxy is required.", 400)
+    proxy_country = str(data.get("proxy_country") or "").strip().upper()[:2]
+    conn = get_db()
+    cursor = conn.cursor()
+    ok_p, err_p = _save_user_proxy(cursor, user_id, user["username"], raw_proxy, proxy_country)
+    if not ok_p:
+        conn.close()
+        return api_error(err_p, 400)
+    conn.commit()
+    conn.close()
+    return jsonify({"success": True, "user": api_user_payload(api_user_by_id(user_id))})
+
+@app.route("/api/v1/users/<int:user_id>/proxy/test", methods=["POST"])
+@api_auth_required
+def public_api_test_user_proxy(user_id):
+    user = api_user_by_id(user_id)
+    if not user:
+        return api_error("User not found.", 404)
+    conn = get_db()
+    cursor = conn.cursor()
+    cursor.execute("""
+        SELECT p.id, p.protocol, p.host, p.port, p.username, p.password
+        FROM users u
+        JOIN proxies p ON u.proxy_id = p.id
+        WHERE u.id = ?
+    """, (user_id,))
+    row = cursor.fetchone()
+    if not row:
+        conn.close()
+        return api_error("No proxy assigned to this user.", 404)
+    result = test_proxy_connection(
+        row["protocol"], row["host"], row["port"],
+        row["username"] or "", row["password"] or ""
+    )
+    now_str = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    if result.get("success"):
+        cc = str(result.get("country") or "").strip().upper()[:2]
+        cursor.execute("""
+            UPDATE proxies
+            SET last_check_status = 'ok', last_check_ip = ?, last_check_country = ?, last_check_latency_ms = ?, last_check_at = ?
+            WHERE id = ?
+        """, (result["ip"], cc, result["latency_ms"], now_str, row["id"]))
+    else:
+        cursor.execute("""
+            UPDATE proxies
+            SET last_check_status = ?, last_check_ip = '', last_check_latency_ms = 0, last_check_at = ?
+            WHERE id = ?
+        """, (f"err: {result.get('error', 'Failed')}"[:180], now_str, row["id"]))
+    conn.commit()
+    conn.close()
+    return jsonify(result), (200 if result.get("success") else 400)
+
+@app.route("/api/v1/users/<int:user_id>/proxy/toggle", methods=["POST"])
+@api_auth_required
+def public_api_toggle_user_proxy(user_id):
+    user = api_user_by_id(user_id)
+    if not user:
+        return api_error("User not found.", 404)
+    data = api_json_body()
+    conn = get_db()
+    cursor = conn.cursor()
+    cursor.execute("""
+        SELECT u.id, u.proxy_id, p.is_active AS proxy_active
+        FROM users u
+        JOIN proxies p ON u.proxy_id = p.id
+        WHERE u.id = ?
+    """, (user_id,))
+    row = cursor.fetchone()
+    if not row:
+        conn.close()
+        return api_error("No proxy assigned to this user.", 404)
+    if "enabled" in data:
+        new_state = 1 if bool(data["enabled"]) else 0
+    else:
+        new_state = 0 if int(row["proxy_active"] or 0) == 1 else 1
+    if new_state == 1 and not get_proxy_engine_status()["installed"]:
+        conn.close()
+        return api_error("Proxy engine is not installed. Install it first via POST /api/v1/proxy/engine/install.", 400)
+    cursor.execute("UPDATE proxies SET is_active = ? WHERE id = ?", (new_state, row["proxy_id"]))
+    conn.commit()
+    conn.close()
+    return jsonify({
+        "success": True,
+        "user_id": user_id,
+        "has_proxy": True,
+        "proxy_enabled": bool(new_state == 1),
+        "user": api_user_payload(api_user_by_id(user_id))
+    })
+
+@app.route("/api/v1/users/<int:user_id>/proxy", methods=["DELETE"])
+@api_auth_required
+def public_api_remove_user_proxy(user_id):
+    user = api_user_by_id(user_id)
+    if not user:
+        return api_error("User not found.", 404)
+    conn = get_db()
+    cursor = conn.cursor()
+    _clear_user_proxy(cursor, user_id)
+    conn.commit()
+    conn.close()
+    return jsonify({
+        "success": True,
+        "user_id": user_id,
+        "has_proxy": False,
+        "proxy_enabled": False,
+        "user": api_user_payload(api_user_by_id(user_id))
     })
 
 @app.route("/api/v1/docs")
@@ -4354,6 +4586,13 @@ def settings():
         session_timeout = 4320
     session_timeout_formatted = format_duration_minutes(session_timeout)
     api_key_hash = get_system_config("api_key_hash", "")
+    auto_delete_inactive_enabled = (get_system_config("auto_delete_inactive_enabled", "0") == "1")
+    try:
+        auto_delete_inactive_days = int(get_system_config("auto_delete_inactive_days", "7"))
+        if not (1 <= auto_delete_inactive_days <= 90):
+            auto_delete_inactive_days = 7
+    except (ValueError, TypeError):
+        auto_delete_inactive_days = 7
 
     return render_template(
         "settings.html",
@@ -4368,6 +4607,8 @@ def settings():
         api_stats=get_api_request_stats(),
         session_timeout=session_timeout,
         session_timeout_formatted=session_timeout_formatted,
+        auto_delete_inactive_enabled=auto_delete_inactive_enabled,
+        auto_delete_inactive_days=auto_delete_inactive_days,
         update_available=(get_system_config("update_available", "0") == "1"),
         latest_version=get_system_config("latest_available_version", APP_VERSION),
         is_newer_commit=(get_system_config("is_newer_commit", "0") == "1"),
@@ -4379,6 +4620,51 @@ def settings():
         update_release_url=get_system_config("update_release_url", ""),
         proxy_engine=get_proxy_engine_status()
     )
+
+@app.route("/settings/auto-delete-inactive", methods=["POST"])
+@login_required
+def settings_auto_delete_inactive():
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict):
+        data = request.form.to_dict()
+
+    raw_enabled = data.get("enabled")
+    if isinstance(raw_enabled, bool):
+        enabled = raw_enabled
+    else:
+        enabled = str(raw_enabled or "").strip().lower() in ("1", "true", "yes", "on")
+
+    raw_days = data.get("days", get_system_config("auto_delete_inactive_days", "7"))
+    try:
+        days = int(str(raw_days).strip())
+    except (ValueError, TypeError):
+        return jsonify({"success": False, "error": "Days must be a whole number between 1 and 90."}), 400
+
+    if days < 1 or days > 90:
+        return jsonify({"success": False, "error": "Days must be between 1 and 90."}), 400
+
+    was_enabled = (get_system_config("auto_delete_inactive_enabled", "0") == "1")
+    if enabled and not was_enabled:
+        now_str = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        conn = get_db()
+        conn.execute("""
+            UPDATE users
+            SET inactive_since = ?
+            WHERE is_active = 0 AND (inactive_since IS NULL OR inactive_since = '')
+        """, (now_str,))
+        conn.commit()
+        conn.close()
+
+    set_system_config("auto_delete_inactive_enabled", "1" if enabled else "0")
+    set_system_config("auto_delete_inactive_days", str(days))
+
+    msg = f"Auto-delete enabled: inactive users will be removed after {days} day{'s' if days != 1 else ''}." if enabled else "Auto-delete inactive users disabled."
+    return jsonify({
+        "success": True,
+        "enabled": enabled,
+        "days": days,
+        "message": msg
+    })
 
 @app.route("/settings/proxy-engine/install", methods=["POST"])
 @login_required
@@ -4861,6 +5147,9 @@ def validate_uploaded_sqlite_db(file_bytes, filename=None):
             except (ValueError, TypeError):
                 max_dev = 10
 
+            inactive_since = r_dict.get("inactive_since")
+            inactive_since = str(inactive_since).strip() if inactive_since else None
+
             parsed_users.append({
                 "username": uname,
                 "password": pwd,
@@ -4872,7 +5161,8 @@ def validate_uploaded_sqlite_db(file_bytes, filename=None):
                 "note": note,
                 "last_online_at": last_online,
                 "last_ip": last_ip,
-                "max_devices": max_dev
+                "max_devices": max_dev,
+                "inactive_since": inactive_since
             })
 
         if not parsed_users:
@@ -4917,7 +5207,8 @@ def build_users_backup():
             note TEXT DEFAULT '',
             last_online_at TEXT,
             last_ip TEXT,
-            max_devices INTEGER DEFAULT 10
+            max_devices INTEGER DEFAULT 10,
+            inactive_since TEXT DEFAULT NULL
         )
         """)
 
@@ -4938,8 +5229,8 @@ def build_users_backup():
 
         for u in users:
             export_cur.execute("""
-                INSERT INTO users (username, password, max_traffic_gb, used_traffic_bytes, created_at, expire_date, is_active, note, last_online_at, last_ip, max_devices)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                INSERT INTO users (username, password, max_traffic_gb, used_traffic_bytes, created_at, expire_date, is_active, note, last_online_at, last_ip, max_devices, inactive_since)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """, (
                 u.get("username"),
                 u.get("password"),
@@ -4951,7 +5242,8 @@ def build_users_backup():
                 u.get("note", ""),
                 u.get("last_online_at"),
                 u.get("last_ip"),
-                u.get("max_devices", 10)
+                u.get("max_devices", 10),
+                u.get("inactive_since")
             ))
 
         export_conn.commit()
@@ -5036,12 +5328,14 @@ def backup_full():
 def execute_users_restore(users):
     conn = get_db()
     cursor = conn.cursor()
+    now_str = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
 
     cursor.execute("DELETE FROM users;")
     for u in users:
+        inact_since = (u.get("inactive_since") or now_str) if int(u.get("is_active") or 0) == 0 else None
         cursor.execute("""
-            INSERT INTO users (username, password, max_traffic_gb, used_traffic_bytes, created_at, expire_date, is_active, note, last_online_at, last_ip, max_devices)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            INSERT INTO users (username, password, max_traffic_gb, used_traffic_bytes, created_at, expire_date, is_active, note, last_online_at, last_ip, max_devices, inactive_since)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         """, (
             u["username"],
             u["password"],
@@ -5053,7 +5347,8 @@ def execute_users_restore(users):
             u["note"],
             u.get("last_online_at"),
             u.get("last_ip"),
-            u["max_devices"]
+            u["max_devices"],
+            inact_since
         ))
 
     conn.commit()

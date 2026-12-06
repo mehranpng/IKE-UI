@@ -96,6 +96,22 @@
 
             <div class="api-doc-nav-group">
                 <div class="api-doc-nav-title">
+                    {% include 'icons/globe.svg' %}
+                    Proxy Management
+                </div>
+                <ul class="api-doc-nav-list">
+                    <li><a href="#endpoint-proxy-engine" class="api-doc-nav-link"><span class="badge-method badge-method-get" style="min-width: 42px; font-size: 0.65rem; padding: 1px 4px;">GET</span> /proxy/engine</a></li>
+                    <li><a href="#endpoint-proxy-install" class="api-doc-nav-link"><span class="badge-method badge-method-post" style="min-width: 42px; font-size: 0.65rem; padding: 1px 4px;">POST</span> /proxy/engine/install</a></li>
+                    <li><a href="#endpoint-proxy-test" class="api-doc-nav-link"><span class="badge-method badge-method-post" style="min-width: 42px; font-size: 0.65rem; padding: 1px 4px;">POST</span> /proxy/test</a></li>
+                    <li><a href="#endpoint-user-proxy-set" class="api-doc-nav-link"><span class="badge-method badge-method-post" style="min-width: 42px; font-size: 0.65rem; padding: 1px 4px;">POST</span> /users/{id}/proxy</a></li>
+                    <li><a href="#endpoint-user-proxy-test" class="api-doc-nav-link"><span class="badge-method badge-method-post" style="min-width: 42px; font-size: 0.65rem; padding: 1px 4px;">POST</span> /users/{id}/proxy/test</a></li>
+                    <li><a href="#endpoint-user-proxy-toggle" class="api-doc-nav-link"><span class="badge-method badge-method-post" style="min-width: 42px; font-size: 0.65rem; padding: 1px 4px;">POST</span> /users/{id}/proxy/toggle</a></li>
+                    <li><a href="#endpoint-user-proxy-remove" class="api-doc-nav-link"><span class="badge-method badge-method-delete" style="min-width: 42px; font-size: 0.65rem; padding: 1px 4px;">DEL</span> /users/{id}/proxy</a></li>
+                </ul>
+            </div>
+
+            <div class="api-doc-nav-group">
+                <div class="api-doc-nav-title">
                     {% include 'icons/database.svg' %}
                     Backup &amp; Restore
                 </div>
@@ -477,6 +493,18 @@
                                 <td><span class="badge-req badge-req-no">Optional</span></td>
                                 <td class="api-param-desc">Optional customer memo, reference ID, or telegram username.</td>
                             </tr>
+                            <tr>
+                                <td class="api-param-name">raw_proxy</td>
+                                <td class="api-param-type">string</td>
+                                <td><span class="badge-req badge-req-no">Optional</span></td>
+                                <td class="api-param-desc">Outbound proxy URI (<code>socks5://user:pass@host:port</code> or <code>http://...</code>). Requires proxy engine installed.</td>
+                            </tr>
+                            <tr>
+                                <td class="api-param-name">proxy_country</td>
+                                <td class="api-param-type">string</td>
+                                <td><span class="badge-req badge-req-no">Optional</span></td>
+                                <td class="api-param-desc">2-letter ISO country code for the proxy (e.g., <code>DE</code>, <code>US</code>).</td>
+                            </tr>
                         </tbody>
                     </table>
                 </div>
@@ -615,6 +643,26 @@
                                 <td class="api-param-type">string</td>
                                 <td class="api-param-desc">New connection password.</td>
                             </tr>
+                            <tr>
+                                <td class="api-param-name">raw_proxy</td>
+                                <td class="api-param-type">string</td>
+                                <td class="api-param-desc">Assign or replace outbound proxy URI (<code>socks5://...</code> or <code>http://...</code>).</td>
+                            </tr>
+                            <tr>
+                                <td class="api-param-name">proxy_country</td>
+                                <td class="api-param-type">string</td>
+                                <td class="api-param-desc">2-letter ISO country code for the proxy.</td>
+                            </tr>
+                            <tr>
+                                <td class="api-param-name">proxy_enabled</td>
+                                <td class="api-param-type">boolean</td>
+                                <td class="api-param-desc">Enable (<code>true</code>) or pause (<code>false</code>) the user's assigned proxy.</td>
+                            </tr>
+                            <tr>
+                                <td class="api-param-name">remove_proxy</td>
+                                <td class="api-param-type">boolean</td>
+                                <td class="api-param-desc">Pass <code>true</code> to remove the user's proxy and revert to direct routing.</td>
+                            </tr>
                         </tbody>
                     </table>
                 </div>
@@ -741,6 +789,178 @@
                         <button type="button" class="btn btn-secondary btn-icon api-code-copy-btn" onclick="copyDocSnippet(this.closest('.api-code-box').querySelector('code').textContent, this)" title="Copy Command">{% include 'icons/copy.svg' %}</button>
                     </div>
                     <pre><code>curl -s -X DELETE '{{ api_base_url }}/users/2' \
+  -H 'X-API-Key: sk-your-key'</code></pre>
+                </div>
+            </section>
+
+            <!-- Proxy Management: GET /proxy/engine -->
+            <section class="api-endpoint-card" id="endpoint-proxy-engine">
+                <div class="api-endpoint-header">
+                    <div class="api-endpoint-route">
+                        <span class="badge-method badge-method-get">GET</span>
+                        <span class="api-endpoint-path">/proxy/engine</span>
+                    </div>
+                    <span class="settings-badge-cyan">Proxy Engine Status</span>
+                </div>
+                <p>Returns installation status, version, and binary path of the <code>sing-box</code> proxy engine.</p>
+                <div class="api-code-box">
+                    <div class="api-code-header">
+                        <span>cURL Request</span>
+                        <button type="button" class="btn btn-secondary btn-icon api-code-copy-btn" onclick="copyDocSnippet(this.closest('.api-code-box').querySelector('code').textContent, this)" title="Copy Command">{% include 'icons/copy.svg' %}</button>
+                    </div>
+                    <pre><code>curl -s '{{ api_base_url }}/proxy/engine' \
+  -H 'X-API-Key: sk-your-key'</code></pre>
+                </div>
+                <div class="api-code-box">
+                    <div class="api-code-header">
+                        <span>Response 200 OK</span>
+                        <button type="button" class="btn btn-secondary btn-icon api-code-copy-btn" onclick="copyDocSnippet(this.closest('.api-code-box').querySelector('code').textContent, this)" title="Copy Response">{% include 'icons/copy.svg' %}</button>
+                    </div>
+                    <pre><code>{
+  "success": true,
+  "engine": {
+    "installed": true,
+    "version": "1.11.4",
+    "path": "/usr/local/bin/sing-box"
+  }
+}</code></pre>
+                </div>
+            </section>
+
+            <!-- Proxy Management: POST /proxy/engine/install -->
+            <section class="api-endpoint-card" id="endpoint-proxy-install">
+                <div class="api-endpoint-header">
+                    <div class="api-endpoint-route">
+                        <span class="badge-method badge-method-post">POST</span>
+                        <span class="api-endpoint-path">/proxy/engine/install</span>
+                    </div>
+                    <span class="settings-badge-cyan">Install Proxy Engine</span>
+                </div>
+                <p>Installs the <code>sing-box</code> proxy engine binary required for per-user outbound proxy routing.</p>
+                <div class="api-code-box">
+                    <div class="api-code-header">
+                        <span>cURL Request</span>
+                        <button type="button" class="btn btn-secondary btn-icon api-code-copy-btn" onclick="copyDocSnippet(this.closest('.api-code-box').querySelector('code').textContent, this)" title="Copy Command">{% include 'icons/copy.svg' %}</button>
+                    </div>
+                    <pre><code>curl -s -X POST '{{ api_base_url }}/proxy/engine/install' \
+  -H 'X-API-Key: sk-your-key'</code></pre>
+                </div>
+            </section>
+
+            <!-- Proxy Management: POST /proxy/test -->
+            <section class="api-endpoint-card" id="endpoint-proxy-test">
+                <div class="api-endpoint-header">
+                    <div class="api-endpoint-route">
+                        <span class="badge-method badge-method-post">POST</span>
+                        <span class="api-endpoint-path">/proxy/test</span>
+                    </div>
+                    <span class="settings-badge-cyan">Test Raw Proxy URI</span>
+                </div>
+                <p>Tests connectivity, exit IP, country code, and latency for a raw <code>socks5://</code> or <code>http://</code> proxy URI.</p>
+                <div class="api-code-box">
+                    <div class="api-code-header">
+                        <span>cURL Request</span>
+                        <button type="button" class="btn btn-secondary btn-icon api-code-copy-btn" onclick="copyDocSnippet(this.closest('.api-code-box').querySelector('code').textContent, this)" title="Copy Command">{% include 'icons/copy.svg' %}</button>
+                    </div>
+                    <pre><code>curl -s -X POST '{{ api_base_url }}/proxy/test' \
+  -H 'X-API-Key: sk-your-key' \
+  -H 'Content-Type: application/json' \
+  -d '{"raw_proxy": "socks5://user:pass@1.2.3.4:1080"}'</code></pre>
+                </div>
+                <div class="api-code-box">
+                    <div class="api-code-header">
+                        <span>Response 200 OK</span>
+                        <button type="button" class="btn btn-secondary btn-icon api-code-copy-btn" onclick="copyDocSnippet(this.closest('.api-code-box').querySelector('code').textContent, this)" title="Copy Response">{% include 'icons/copy.svg' %}</button>
+                    </div>
+                    <pre><code>{
+  "success": true,
+  "ip": "1.2.3.4",
+  "country": "DE",
+  "latency_ms": 142
+}</code></pre>
+                </div>
+            </section>
+
+            <!-- Proxy Management: POST /users/{id}/proxy -->
+            <section class="api-endpoint-card" id="endpoint-user-proxy-set">
+                <div class="api-endpoint-header">
+                    <div class="api-endpoint-route">
+                        <span class="badge-method badge-method-post">POST</span>
+                        <span class="api-endpoint-path">/users/{id}/proxy</span>
+                    </div>
+                    <span class="settings-badge-cyan">Set User Proxy</span>
+                </div>
+                <p>Assigns or updates the outbound proxy for a user. Accepts <code>raw_proxy</code> (required) and <code>proxy_country</code> (optional 2-letter ISO code).</p>
+                <div class="api-code-box">
+                    <div class="api-code-header">
+                        <span>cURL Request</span>
+                        <button type="button" class="btn btn-secondary btn-icon api-code-copy-btn" onclick="copyDocSnippet(this.closest('.api-code-box').querySelector('code').textContent, this)" title="Copy Command">{% include 'icons/copy.svg' %}</button>
+                    </div>
+                    <pre><code>curl -s -X POST '{{ api_base_url }}/users/2/proxy' \
+  -H 'X-API-Key: sk-your-key' \
+  -H 'Content-Type: application/json' \
+  -d '{"raw_proxy": "socks5://user:pass@1.2.3.4:1080", "proxy_country": "DE"}'</code></pre>
+                </div>
+            </section>
+
+            <!-- Proxy Management: POST /users/{id}/proxy/test -->
+            <section class="api-endpoint-card" id="endpoint-user-proxy-test">
+                <div class="api-endpoint-header">
+                    <div class="api-endpoint-route">
+                        <span class="badge-method badge-method-post">POST</span>
+                        <span class="api-endpoint-path">/users/{id}/proxy/test</span>
+                    </div>
+                    <span class="settings-badge-cyan">Test User Proxy</span>
+                </div>
+                <p>Tests the user's currently assigned proxy and updates its last check IP, country, and latency.</p>
+                <div class="api-code-box">
+                    <div class="api-code-header">
+                        <span>cURL Request</span>
+                        <button type="button" class="btn btn-secondary btn-icon api-code-copy-btn" onclick="copyDocSnippet(this.closest('.api-code-box').querySelector('code').textContent, this)" title="Copy Command">{% include 'icons/copy.svg' %}</button>
+                    </div>
+                    <pre><code>curl -s -X POST '{{ api_base_url }}/users/2/proxy/test' \
+  -H 'X-API-Key: sk-your-key'</code></pre>
+                </div>
+            </section>
+
+            <!-- Proxy Management: POST /users/{id}/proxy/toggle -->
+            <section class="api-endpoint-card" id="endpoint-user-proxy-toggle">
+                <div class="api-endpoint-header">
+                    <div class="api-endpoint-route">
+                        <span class="badge-method badge-method-post">POST</span>
+                        <span class="api-endpoint-path">/users/{id}/proxy/toggle</span>
+                    </div>
+                    <span class="settings-badge-cyan">Toggle User Proxy</span>
+                </div>
+                <p>Enables, pauses, or toggles the user's assigned proxy. Optionally pass <code>{"enabled": true}</code> or <code>{"enabled": false}</code> in the JSON body.</p>
+                <div class="api-code-box">
+                    <div class="api-code-header">
+                        <span>cURL Request</span>
+                        <button type="button" class="btn btn-secondary btn-icon api-code-copy-btn" onclick="copyDocSnippet(this.closest('.api-code-box').querySelector('code').textContent, this)" title="Copy Command">{% include 'icons/copy.svg' %}</button>
+                    </div>
+                    <pre><code>curl -s -X POST '{{ api_base_url }}/users/2/proxy/toggle' \
+  -H 'X-API-Key: sk-your-key' \
+  -H 'Content-Type: application/json' \
+  -d '{"enabled": false}'</code></pre>
+                </div>
+            </section>
+
+            <!-- Proxy Management: DELETE /users/{id}/proxy -->
+            <section class="api-endpoint-card" id="endpoint-user-proxy-remove">
+                <div class="api-endpoint-header">
+                    <div class="api-endpoint-route">
+                        <span class="badge-method badge-method-delete">DELETE</span>
+                        <span class="api-endpoint-path">/users/{id}/proxy</span>
+                    </div>
+                    <span class="settings-badge-cyan">Remove User Proxy</span>
+                </div>
+                <p>Removes the user's assigned proxy and reverts their traffic to direct routing.</p>
+                <div class="api-code-box">
+                    <div class="api-code-header">
+                        <span>cURL Request</span>
+                        <button type="button" class="btn btn-secondary btn-icon api-code-copy-btn" onclick="copyDocSnippet(this.closest('.api-code-box').querySelector('code').textContent, this)" title="Copy Command">{% include 'icons/copy.svg' %}</button>
+                    </div>
+                    <pre><code>curl -s -X DELETE '{{ api_base_url }}/users/2/proxy' \
   -H 'X-API-Key: sk-your-key'</code></pre>
                 </div>
             </section>

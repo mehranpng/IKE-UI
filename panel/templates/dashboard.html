@@ -837,7 +837,7 @@
             <div class="modal-header">
                 <div class="info-modal-title-wrap">
                     <div class="info-user-avatar live-net-modal-icon">
-                        {% include 'icons/activity.svg' %}
+                        {% include 'icons/plumpy-activity.svg' %}
                     </div>
                     <div>
                         <h3>Live Network Speed</h3>
@@ -903,12 +903,17 @@
             if (!btn) return;
             if (on) {
                 if (!btn.dataset.origHtml) btn.dataset.origHtml = btn.innerHTML;
+                const rect = btn.getBoundingClientRect();
+                if (rect.height > 0) btn.style.minHeight = rect.height + 'px';
+                if (rect.width > 0) btn.style.minWidth = rect.width + 'px';
                 btn.disabled = true;
                 btn.classList.add('is-loading');
                 btn.innerHTML = '<span class="btn-spinner" aria-hidden="true"></span>';
             } else {
                 btn.disabled = false;
                 btn.classList.remove('is-loading');
+                btn.style.minHeight = '';
+                btn.style.minWidth = '';
                 if (btn.dataset.origHtml) {
                     btn.innerHTML = btn.dataset.origHtml;
                     delete btn.dataset.origHtml;

@@ -142,14 +142,14 @@
             100% { transform: rotate(360deg); }
         }
         .device-chip {
-            background: rgba(139, 92, 246, 0.12);
-            border: 1px solid rgba(139, 92, 246, 0.35);
-            border-radius: var(--radius-sm);
-            padding: 0.45rem 0.75rem;
+            background: var(--bg-surface);
+            border: 1px solid var(--border-subtle);
+            border-radius: var(--radius-md);
+            padding: 0.65rem 0.85rem;
             margin-top: 0.5rem;
             display: flex;
             flex-direction: column;
-            gap: 0.25rem;
+            gap: 0.3rem;
             font-family: var(--font-mono);
             font-size: 0.8rem;
         }
@@ -157,12 +157,82 @@
             display: flex;
             align-items: center;
             justify-content: space-between;
-            color: var(--accent-cyan);
+            color: var(--text-primary);
             font-weight: 700;
         }
+        .device-chip-title {
+            display: inline-flex;
+            align-items: center;
+            gap: 0.45rem;
+        }
+        .device-chip-dot {
+            width: 7px;
+            height: 7px;
+            border-radius: 50%;
+            background: var(--success);
+            flex-shrink: 0;
+        }
         .device-chip-ip {
+            color: var(--text-muted);
+            font-size: 0.78rem;
+        }
+        .device-chip-ip span {
             color: var(--text-primary);
             font-weight: 600;
+        }
+        .android-guide-section {
+            display: flex;
+            flex-direction: column;
+            gap: 0.75rem;
+        }
+        .android-guide-header {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: 0.5rem;
+            flex-wrap: wrap;
+        }
+        .android-guide-title {
+            font-size: 0.92rem;
+            font-weight: 700;
+            color: var(--text-primary);
+        }
+        .android-guide-divider {
+            border: none;
+            border-top: 1px solid var(--border-subtle);
+            margin: 1.15rem 0;
+        }
+        .btn-gplay {
+            display: inline-flex;
+            align-items: center;
+            gap: 0.5rem;
+            background: var(--bg-surface);
+            color: var(--text-primary);
+            border: 1px solid var(--border-subtle);
+            border-radius: var(--radius-md);
+            padding: 0.5rem 0.9rem;
+            font-size: 0.84rem;
+            font-weight: 600;
+            text-decoration: none;
+            width: fit-content;
+            transition: background-color 0.15s ease, border-color 0.15s ease;
+        }
+        .btn-gplay:hover {
+            background: var(--bg-card-hover);
+            border-color: var(--border-hover);
+            color: #ffffff;
+        }
+        .guide-tip-box {
+            background: rgba(245, 158, 11, 0.08);
+            border: 1px solid rgba(245, 158, 11, 0.25);
+            border-radius: var(--radius-md);
+            padding: 0.65rem 0.85rem;
+            font-size: 0.82rem;
+            line-height: 1.5;
+            color: var(--text-secondary);
+        }
+        .guide-tip-box strong {
+            color: var(--warning);
         }
         .pwd-toggle-wrap {
             position: relative;
@@ -361,12 +431,17 @@
             if (!btn) return;
             if (on) {
                 if (!btn.dataset.origHtml) btn.dataset.origHtml = btn.innerHTML;
+                const rect = btn.getBoundingClientRect();
+                if (rect.height > 0) btn.style.minHeight = rect.height + 'px';
+                if (rect.width > 0) btn.style.minWidth = rect.width + 'px';
                 btn.disabled = true;
                 btn.classList.add('is-loading');
                 btn.innerHTML = '<span class="btn-spinner" aria-hidden="true"></span>';
             } else {
                 btn.disabled = false;
                 btn.classList.remove('is-loading');
+                btn.style.minHeight = '';
+                btn.style.minWidth = '';
                 if (btn.dataset.origHtml) {
                     btn.innerHTML = btn.dataset.origHtml;
                     delete btn.dataset.origHtml;
@@ -554,13 +629,16 @@
                             {% for dev in user.live_net.devices %}
                                 <div class="device-chip">
                                     <div class="device-chip-header">
-                                        <span>Device #{{ loop.index }}</span>
-                                        <span style="color: var(--text-muted); font-size: 0.75rem;">{{ dev.established }}</span>
+                                        <span class="device-chip-title">
+                                            <span class="device-chip-dot"></span>
+                                            <span>Device #{{ loop.index }}</span>
+                                        </span>
+                                        <span style="color: var(--text-muted); font-size: 0.74rem; font-weight: 500;">{{ dev.established }}</span>
                                     </div>
                                     <div class="device-chip-ip">
-                                        Client IP: <span style="color: var(--accent-cyan);">{{ dev.client_ip or '--' }}</span>
+                                        Client IP: <span>{{ dev.client_ip or '--' }}</span>
                                     </div>
-                                    <div style="display: flex; gap: 0.75rem; color: var(--text-secondary); font-size: 0.75rem; margin-top: 0.15rem;">
+                                    <div style="display: flex; gap: 0.85rem; color: var(--text-secondary); font-size: 0.75rem;">
                                         <span>↓ {{ dev.bytes_down }}</span>
                                         <span>↑ {{ dev.bytes_up }}</span>
                                     </div>
@@ -754,39 +832,92 @@
                     </div>
 
                     <div class="guide-tab-content" id="guide-android">
-                        <ul class="guide-step-list">
-                            <li class="guide-step-item">
-                                <span class="guide-step-num">1</span>
-                                <div class="guide-step-body">
-                                    Open <strong>Settings</strong> &gt; <strong>Network & internet</strong> &gt; <strong>VPN</strong> (or search for VPN in Settings).
-                                </div>
-                            </li>
-                            <li class="guide-step-item">
-                                <span class="guide-step-num">2</span>
-                                <div class="guide-step-body">
-                                    Tap <strong>+</strong> (Add VPN Profile) and choose Type: <strong>IKEv2/IPsec MSCHAPv2</strong>.
-                                </div>
-                            </li>
-                            <li class="guide-step-item">
-                                <span class="guide-step-num">3</span>
-                                <div class="guide-step-body">
-                                    Fill in credentials:
-                                    <div style="margin-top: 0.4rem; font-family: var(--font-mono); font-size: 0.82rem; color: var(--text-primary); line-height: 1.6;">
-                                        • Name: <strong>IKEv2 VPN</strong><br>
-                                        • Server address: <span style="color: var(--accent-cyan);">{{ server_domain }}</span><br>
-                                        • IPsec identifier: <span style="color: var(--accent-cyan);">{{ server_domain }}</span><br>
-                                        • Username: <span style="color: var(--primary);">{{ user.username }}</span><br>
-                                        • Password: <span style="color: var(--accent-yellow);">{{ user.password }}</span>
+                        <div class="android-guide-section">
+                            <div class="android-guide-header">
+                                <span class="android-guide-title">Method 1: strongSwan VPN Client</span>
+                                <span class="badge badge-success" style="font-size: 0.7rem;">Recommended</span>
+                            </div>
+
+                            <a href="https://play.google.com/store/apps/details?id=org.strongswan.android" target="_blank" rel="noopener noreferrer" class="btn-gplay">
+                                <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+                                    <path d="M3.61 1.814L13.793 12 3.61 22.186a1.77 1.77 0 0 1-.46-1.208V3.022c0-.463.17-.89.46-1.208zm1.42-.833l11.27 6.39-2.83 2.83L5.03.981zm12.39 7.03l3.14 1.78c.89.5.89 1.918 0 2.418l-3.14 1.78-3.09-3.09 3.09-2.888zM5.03 23.019l8.44-9.22 2.83 2.83-11.27 6.39z"/>
+                                </svg>
+                                <span>Get strongSwan on Google Play</span>
+                            </a>
+
+                            <ul class="guide-step-list">
+                                <li class="guide-step-item">
+                                    <span class="guide-step-num">1</span>
+                                    <div class="guide-step-body">
+                                        Install and open <strong>strongSwan VPN Client</strong>, then tap <strong>Add VPN Profile</strong>.
                                     </div>
-                                </div>
-                            </li>
-                            <li class="guide-step-item">
-                                <span class="guide-step-num">4</span>
-                                <div class="guide-step-body">
-                                    Save the profile and tap to connect.
-                                </div>
-                            </li>
-                        </ul>
+                                </li>
+                                <li class="guide-step-item">
+                                    <span class="guide-step-num">2</span>
+                                    <div class="guide-step-body">
+                                        Enter your connection details:
+                                        <div style="margin-top: 0.4rem; font-family: var(--font-mono); font-size: 0.82rem; color: var(--text-primary); line-height: 1.6;">
+                                            • Server: <span style="color: var(--accent-cyan);">{{ server_domain }}</span><br>
+                                            • VPN Type: <strong>IKEv2 EAP (Username/Password)</strong><br>
+                                            • Username: <span style="color: var(--primary);">{{ user.username }}</span><br>
+                                            • Password: <span style="color: var(--accent-yellow);">{{ user.password }}</span>
+                                        </div>
+                                    </div>
+                                </li>
+                                <li class="guide-step-item">
+                                    <span class="guide-step-num">3</span>
+                                    <div class="guide-step-body">
+                                        Tap <strong>Save</strong> and tap the profile to connect.
+                                    </div>
+                                </li>
+                            </ul>
+
+                            <div class="guide-tip-box">
+                                <strong>Tip:</strong> When adding or editing the profile, enable <strong>Show advanced settings</strong> and turn off <strong>Use CRLs to check certificate</strong> for faster, more reliable connections.
+                            </div>
+                        </div>
+
+                        <hr class="android-guide-divider">
+
+                        <div class="android-guide-section">
+                            <div class="android-guide-header">
+                                <span class="android-guide-title">Method 2: Built-in Android VPN</span>
+                            </div>
+
+                            <ul class="guide-step-list">
+                                <li class="guide-step-item">
+                                    <span class="guide-step-num">1</span>
+                                    <div class="guide-step-body">
+                                        Open <strong>Settings</strong> &gt; <strong>Network &amp; internet</strong> &gt; <strong>VPN</strong> (or search for VPN in Settings).
+                                    </div>
+                                </li>
+                                <li class="guide-step-item">
+                                    <span class="guide-step-num">2</span>
+                                    <div class="guide-step-body">
+                                        Tap <strong>+</strong> (Add VPN Profile) and choose Type: <strong>IKEv2/IPsec MSCHAPv2</strong>.
+                                    </div>
+                                </li>
+                                <li class="guide-step-item">
+                                    <span class="guide-step-num">3</span>
+                                    <div class="guide-step-body">
+                                        Fill in credentials:
+                                        <div style="margin-top: 0.4rem; font-family: var(--font-mono); font-size: 0.82rem; color: var(--text-primary); line-height: 1.6;">
+                                            • Name: <strong>IKEv2 VPN</strong><br>
+                                            • Server address: <span style="color: var(--accent-cyan);">{{ server_domain }}</span><br>
+                                            • IPsec identifier: <span style="color: var(--accent-cyan);">{{ server_domain }}</span><br>
+                                            • Username: <span style="color: var(--primary);">{{ user.username }}</span><br>
+                                            • Password: <span style="color: var(--accent-yellow);">{{ user.password }}</span>
+                                        </div>
+                                    </div>
+                                </li>
+                                <li class="guide-step-item">
+                                    <span class="guide-step-num">4</span>
+                                    <div class="guide-step-body">
+                                        Save the profile and tap to connect.
+                                    </div>
+                                </li>
+                            </ul>
+                        </div>
                     </div>
 
                     <div class="guide-tab-content" id="guide-windows">
