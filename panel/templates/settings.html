@@ -69,45 +69,6 @@
                 </div>
             </div>
 
-            <div class="card settings-card">
-                <div class="card-header settings-header-flex">
-                    <div class="settings-header-title">
-                        <h2>Smart Abuse Protection</h2>
-                        <p>Limits brute force, port scans & internal network probing without blocking normal ports</p>
-                    </div>
-                    <div class="settings-header-actions">
-                        <span id="abuseProtectionPill" class="status-pill {% if abuse_protection_enabled %}status-active{% else %}status-disabled{% endif %}">
-                            <span class="status-dot"></span>
-                            <span id="abuseProtectionPillText">{% if abuse_protection_enabled %}Active{% else %}Disabled{% endif %}</span>
-                        </span>
-                        <label class="switch-toggle-lg">
-                            <input type="checkbox" id="abuseProtectionToggle" {% if abuse_protection_enabled %}checked{% endif %} onchange="onAbuseProtectionToggleChange(this)">
-                            <span class="switch-slider"></span>
-                        </label>
-                    </div>
-                </div>
-            </div>
-
-            <div class="card settings-card">
-                <div class="card-header settings-header-flex stack-mobile">
-                    <div class="settings-header-title">
-                        <h2>Proxy Engine</h2>
-                        <p>sing-box v{{ proxy_engine.version }}</p>
-                    </div>
-                    <div class="settings-header-actions">
-                        <span id="proxyEnginePill" class="status-pill {% if proxy_engine.installed %}status-active{% else %}status-disabled{% endif %}">
-                            <span class="status-dot"></span>
-                            <span id="proxyEnginePillText">{% if proxy_engine.installed %}Installed{% else %}Not Installed{% endif %}</span>
-                        </span>
-                        {% if not proxy_engine.installed %}
-                        <button type="button" class="btn btn-primary btn-sm" id="btnInstallProxyEngine" onclick="installProxyEngine()">
-                            Install Engine
-                        </button>
-                        {% endif %}
-                    </div>
-                </div>
-            </div>
-
             <div class="card settings-card" id="systemUpdateCard">
                 <div class="card-header settings-header-flex stack-mobile">
                     <div class="settings-header-title">
@@ -168,6 +129,45 @@
                             <div class="update-progress-bar-fill" id="updateProgressBarFill"></div>
                         </div>
                         <div class="update-log-terminal" id="updateLogTerminal">Connecting to update worker...</div>
+                    </div>
+                </div>
+            </div>
+
+            <div class="card settings-card">
+                <div class="card-header settings-header-flex">
+                    <div class="settings-header-title">
+                        <h2>Smart Abuse Protection</h2>
+                        <p>Limits brute force, port scans & internal network probing without blocking normal ports</p>
+                    </div>
+                    <div class="settings-header-actions">
+                        <span id="abuseProtectionPill" class="status-pill {% if abuse_protection_enabled %}status-active{% else %}status-disabled{% endif %}">
+                            <span class="status-dot"></span>
+                            <span id="abuseProtectionPillText">{% if abuse_protection_enabled %}Active{% else %}Disabled{% endif %}</span>
+                        </span>
+                        <label class="switch-toggle-lg">
+                            <input type="checkbox" id="abuseProtectionToggle" {% if abuse_protection_enabled %}checked{% endif %} onchange="onAbuseProtectionToggleChange(this)">
+                            <span class="switch-slider"></span>
+                        </label>
+                    </div>
+                </div>
+            </div>
+
+            <div class="card settings-card">
+                <div class="card-header settings-header-flex stack-mobile">
+                    <div class="settings-header-title">
+                        <h2>Proxy Engine</h2>
+                        <p>sing-box v{{ proxy_engine.version }}</p>
+                    </div>
+                    <div class="settings-header-actions">
+                        <span id="proxyEnginePill" class="status-pill {% if proxy_engine.installed %}status-active{% else %}status-disabled{% endif %}">
+                            <span class="status-dot"></span>
+                            <span id="proxyEnginePillText">{% if proxy_engine.installed %}Installed{% else %}Not Installed{% endif %}</span>
+                        </span>
+                        {% if not proxy_engine.installed %}
+                        <button type="button" class="btn btn-primary btn-sm" id="btnInstallProxyEngine" onclick="installProxyEngine()">
+                            Install Engine
+                        </button>
+                        {% endif %}
                     </div>
                 </div>
             </div>
