@@ -379,6 +379,79 @@
             color: var(--text-primary);
             background: var(--bg-card-hover);
         }
+        .dns-mode-grid {
+            display: grid;
+            grid-template-columns: repeat(3, 1fr);
+            gap: 0.75rem;
+        }
+        .dns-mode-option {
+            background: var(--bg-input);
+            border: 1.5px solid var(--border-dark);
+            border-radius: var(--radius-md);
+            padding: 0.9rem 1rem;
+            cursor: pointer;
+            text-align: left;
+            transition: all 0.15s ease;
+            color: var(--text-primary);
+            display: flex;
+            flex-direction: column;
+            gap: 0.3rem;
+        }
+        .dns-mode-option:hover:not(:disabled) {
+            border-color: var(--accent-cyan);
+            background: var(--bg-card-hover);
+        }
+        .dns-mode-option.active {
+            border-color: var(--accent-cyan);
+            background: rgba(45, 212, 191, 0.1);
+            box-shadow: 0 0 0 1px rgba(45, 212, 191, 0.25);
+        }
+        .dns-mode-option:disabled {
+            opacity: 0.65;
+            cursor: wait;
+        }
+        .dns-mode-title {
+            font-weight: 700;
+            font-size: 0.92rem;
+            color: #ffffff;
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: 0.4rem;
+        }
+        .dns-mode-badge {
+            font-family: var(--font-mono);
+            font-size: 0.68rem;
+            font-weight: 700;
+            padding: 1px 6px;
+            border-radius: var(--radius-sm);
+            background: rgba(45, 212, 191, 0.18);
+            color: var(--accent-cyan);
+            display: none;
+        }
+        .dns-mode-option.active .dns-mode-badge {
+            display: inline-block;
+        }
+        .dns-mode-desc {
+            font-size: 0.78rem;
+            color: var(--text-muted);
+            line-height: 1.4;
+        }
+        .dns-note-box {
+            margin-top: 0.85rem;
+            padding: 0.65rem 0.9rem;
+            border-radius: var(--radius-sm);
+            background: rgba(255, 208, 0, 0.08);
+            border: 1px solid rgba(255, 208, 0, 0.22);
+            color: var(--accent-yellow);
+            font-size: 0.78rem;
+            line-height: 1.45;
+        }
+        @media (max-width: 720px) {
+            .dns-mode-grid {
+                grid-template-columns: 1fr;
+            }
+        }
     </style>
 </head>
 <body>
@@ -757,6 +830,42 @@
                         {% include 'icons/edit.svg' %}
                         Change Password
                     </button>
+                </div>
+            </div>
+
+            <div class="card" style="margin-top: 1.5rem;">
+                <div class="card-header">
+                    <h2>DNS Protection</h2>
+                    <p>Choose a DNS filter for your own connection — changes apply immediately without reconnecting</p>
+                </div>
+                <div class="card-body">
+                    <div id="dnsShieldAlert" style="margin-bottom: 0.75rem;"></div>
+                    <div class="dns-mode-grid" id="dnsModeGrid">
+                        <button type="button" class="dns-mode-option {% if (user.dns_shield or 'off') == 'off' %}active{% endif %}" data-mode="off" onclick="selectDnsShield('off', this)">
+                            <div class="dns-mode-title">
+                                <span>Off</span>
+                                <span class="dns-mode-badge">Active</span>
+                            </div>
+                            <div class="dns-mode-desc">Standard DNS (1.1.1.1) with no filtering.</div>
+                        </button>
+                        <button type="button" class="dns-mode-option {% if user.dns_shield == 'ads_scam' %}active{% endif %}" data-mode="ads_scam" onclick="selectDnsShield('ads_scam', this)">
+                            <div class="dns-mode-title">
+                                <span>Ads &amp; Scam</span>
+                                <span class="dns-mode-badge">Active</span>
+                            </div>
+                            <div class="dns-mode-desc">Blocks ads, trackers, phishing &amp; scam sites (AdGuard DNS).</div>
+                        </button>
+                        <button type="button" class="dns-mode-option {% if user.dns_shield == 'family' %}active{% endif %}" data-mode="family" onclick="selectDnsShield('family', this)">
+                            <div class="dns-mode-title">
+                                <span>Family</span>
+                                <span class="dns-mode-badge">Active</span>
+                            </div>
+                            <div class="dns-mode-desc">Ads, scam &amp; adult content filter (AdGuard Family).</div>
+                        </button>
+                    </div>
+                    <div class="dns-note-box">
+                        Note: DNS filtering blocks ads on websites and most apps as well as scam/phishing domains, but it cannot block YouTube in-video ads.
+                    </div>
                 </div>
             </div>
 
@@ -1164,6 +1273,58 @@
             }
             if (inp2) {
                 inp2.value = pwd;
+            }
+        }
+
+        let dnsShieldBusy = false;
+        let currentDnsShield = "{{ user.dns_shield or 'off' }}";
+
+        async function selectDnsShield(mode, el) {
+            if (dnsShieldBusy || mode === currentDnsShield) return;
+            dnsShieldBusy = true;
+            const alertBox = document.getElementById('dnsShieldAlert');
+            const buttons = document.querySelectorAll('#dnsModeGrid .dns-mode-option');
+            if (alertBox) alertBox.innerHTML = '';
+            buttons.forEach(b => { b.disabled = true; });
+
+            try {
+                const response = await fetch("{{ url_for('sub_dns_shield', portal_slug=sub_path) }}", {
+                    method: 'POST',
+                    headers: {
+                        'Content-Type': 'application/json',
+                        'X-Requested-With': 'XMLHttpRequest',
+                        'X-CSRFToken': "{{ csrf_token }}"
+                    },
+                    body: JSON.stringify({ mode })
+                });
+
+                if (response.status === 429) {
+                    const data = await response.json().catch(() => ({}));
+                    if (alertBox) {
+                        alertBox.innerHTML = `<div class="alert alert-danger">${escapeHtml(data.error || 'Too many changes. Please wait a minute and try again.')}</div>`;
+                    }
+                    return;
+                }
+
+                const res = await response.json().catch(() => null);
+                if (response.ok && res && res.success) {
+                    currentDnsShield = res.dns_shield;
+                    buttons.forEach(b => b.classList.toggle('active', b.dataset.mode === currentDnsShield));
+                    if (alertBox) {
+                        alertBox.innerHTML = `<div class="alert alert-success">${escapeHtml(res.message || 'DNS protection updated.')}</div>`;
+                    }
+                } else {
+                    if (alertBox) {
+                        alertBox.innerHTML = `<div class="alert alert-danger">${escapeHtml((res && res.error) || 'Failed to update DNS protection.')}</div>`;
+                    }
+                }
+            } catch (err) {
+                if (alertBox) {
+                    alertBox.innerHTML = '<div class="alert alert-danger">Connection error. Please try again.</div>';
+                }
+            } finally {
+                buttons.forEach(b => { b.disabled = false; });
+                dnsShieldBusy = false;
             }
         }
 

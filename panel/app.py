@@ -89,7 +89,7 @@ def get_persistent_secret_key():
 
 get_secret_key = get_persistent_secret_key
 
-APP_VERSION = "1.11.7"
+APP_VERSION = "1.12.0"
 
 SUB_SESSION_LIFETIME = 3 * 24 * 3600
 
@@ -1150,7 +1150,8 @@ def init_db():
             note TEXT DEFAULT '',
             last_online_at TEXT,
             max_devices INTEGER DEFAULT 10,
-            inactive_since TEXT DEFAULT NULL
+            inactive_since TEXT DEFAULT NULL,
+            dns_shield TEXT DEFAULT 'off'
         )
         """)
 
@@ -1176,6 +1177,11 @@ def init_db():
 
         try:
             cursor.execute("ALTER TABLE users ADD COLUMN inactive_since TEXT DEFAULT NULL")
+        except Exception:
+            pass
+
+        try:
+            cursor.execute("ALTER TABLE users ADD COLUMN dns_shield TEXT DEFAULT 'off'")
         except Exception:
             pass
 
@@ -2571,6 +2577,117 @@ def reconcile_proxy_routing(online, users_rows, proxies_by_id):
 
         last_proxy_routing_state = new_state
 
+DNS_SHIELD_MODES = {
+    "off": None,
+    "ads_scam": "94.140.14.14",
+    "family": "94.140.14.15",
+}
+DNS_SHIELD_CHAIN = "IKE_DNS_SHIELD"
+dns_shield_lock = threading.Lock()
+_last_dns_shield_state = None
+_VIP_RE = re.compile(r"^10\.10\.10\.(\d{1,3})$")
+
+def normalize_dns_shield(val):
+    s = str(val or "").strip().lower()
+    return s if s in DNS_SHIELD_MODES else "off"
+
+def _clear_dns_shield_chain():
+    for _ in range(10):
+        rm = subprocess.run(
+            ["iptables", "-t", "nat", "-D", "PREROUTING", "-s", "10.10.10.0/24", "-j", DNS_SHIELD_CHAIN],
+            check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL
+        )
+        if rm.returncode != 0:
+            break
+    subprocess.run(["iptables", "-t", "nat", "-F", DNS_SHIELD_CHAIN], check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    subprocess.run(["iptables", "-t", "nat", "-X", DNS_SHIELD_CHAIN], check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+def cleanup_dns_shield():
+    global _last_dns_shield_state
+    with dns_shield_lock:
+        try:
+            if shutil.which("iptables"):
+                _clear_dns_shield_chain()
+        except Exception as e:
+            print(f"[!] Error cleaning up DNS Shield: {e}", file=sys.stderr)
+        _last_dns_shield_state = {}
+
+def reconcile_dns_shield(online, users, force=False):
+    global _last_dns_shield_state
+    desired = {}
+    for u in (users or []):
+        try:
+            is_act = u["is_active"] if isinstance(u, dict) else (u["is_active"] if "is_active" in u.keys() else 1)
+            if is_act is None:
+                is_act = 1
+            if int(is_act) != 1:
+                continue
+            uname = u["username"]
+            raw_mode = u["dns_shield"] if isinstance(u, dict) else (u["dns_shield"] if "dns_shield" in u.keys() else "off")
+            mode = normalize_dns_shield(raw_mode)
+            dns_ip = DNS_SHIELD_MODES.get(mode)
+            if not dns_ip or uname not in (online or {}):
+                continue
+            for vip in online[uname].get("vips", []):
+                vip_str = str(vip or "").strip()
+                m = _VIP_RE.match(vip_str)
+                if m and 0 < int(m.group(1)) < 255:
+                    desired[vip_str] = dns_ip
+        except Exception:
+            continue
+
+    with dns_shield_lock:
+        if not force and _last_dns_shield_state == desired:
+            return
+        if not shutil.which("iptables"):
+            _last_dns_shield_state = dict(desired)
+            return
+        try:
+            if not desired:
+                _clear_dns_shield_chain()
+                _last_dns_shield_state = {}
+                return
+
+            subprocess.run(["iptables", "-t", "nat", "-N", DNS_SHIELD_CHAIN], check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            subprocess.run(["iptables", "-t", "nat", "-F", DNS_SHIELD_CHAIN], check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+            for vip_str in sorted(desired.keys()):
+                dns_ip = desired[vip_str]
+                for proto in ("udp", "tcp"):
+                    subprocess.run(
+                        [
+                            "iptables", "-t", "nat", "-A", DNS_SHIELD_CHAIN,
+                            "-s", f"{vip_str}/32", "-p", proto, "--dport", "53",
+                            "-j", "DNAT", "--to-destination", f"{dns_ip}:53"
+                        ],
+                        check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL
+                    )
+
+            chk = subprocess.run(
+                ["iptables", "-t", "nat", "-C", "PREROUTING", "-s", "10.10.10.0/24", "-j", DNS_SHIELD_CHAIN],
+                check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL
+            )
+            if chk.returncode != 0:
+                subprocess.run(
+                    ["iptables", "-t", "nat", "-I", "PREROUTING", "1", "-s", "10.10.10.0/24", "-j", DNS_SHIELD_CHAIN],
+                    check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL
+                )
+            _last_dns_shield_state = dict(desired)
+        except Exception as e:
+            print(f"[!] Error reconciling DNS Shield: {e}", file=sys.stderr)
+
+def sync_dns_shield_now():
+    try:
+        conn = get_db()
+        cursor = conn.cursor()
+        cursor.execute("SELECT id, username, is_active, dns_shield FROM users WHERE is_active = 1")
+        users = cursor.fetchall()
+        conn.close()
+        online = get_online_users(ttl=0.5)
+        reconcile_dns_shield(online, users, force=True)
+    except Exception as e:
+        print(f"[!] Error syncing DNS Shield: {e}", file=sys.stderr)
+
 def accounting_daemon():
     global last_seen_child_bytes, accounting_state_loaded, accounting_startup_pending
     last_api_daemon_prune_time = 0
@@ -2683,7 +2800,7 @@ def accounting_daemon():
             last_seen_child_bytes.update(current_state)
             accounting_startup_pending = False
 
-            cursor.execute("SELECT id, username, max_traffic_gb, used_traffic_bytes, expire_date, is_active, max_devices, proxy_id, inactive_since FROM users")
+            cursor.execute("SELECT id, username, max_traffic_gb, used_traffic_bytes, expire_date, is_active, max_devices, proxy_id, inactive_since, dns_shield FROM users")
             users = cursor.fetchall()
             cursor.execute("SELECT id, name, protocol, host, port, username, password, is_active FROM proxies")
             proxies_by_id = {row["id"]: dict(row) for row in cursor.fetchall()}
@@ -2768,6 +2885,11 @@ def accounting_daemon():
             except Exception as pe:
                 print(f"[!] Proxy routing reconcile error: {pe}", file=sys.stderr)
 
+            try:
+                reconcile_dns_shield(online, users)
+            except Exception as de:
+                print(f"[!] DNS Shield reconcile error: {de}", file=sys.stderr)
+
         except Exception as e:
             print(f"[!] Daemon exception: {e}", file=sys.stderr)
 
@@ -2775,6 +2897,7 @@ def accounting_daemon():
             break
 
     cleanup_proxy_routing()
+    cleanup_dns_shield()
 
 daemon_lock_handle = None
 
@@ -3222,6 +3345,7 @@ def format_user_payload(u, online, proxies_map=None):
         "is_active": is_act,
         "max_devices": max_dev,
         "note": note,
+        "dns_shield": normalize_dns_shield(u.get("dns_shield") if isinstance(u, dict) else (u["dns_shield"] if "dns_shield" in u.keys() else "off")),
         "has_proxy": has_proxy,
         "proxy_enabled": proxy_enabled,
         "proxy_country": proxy_country,
@@ -3460,6 +3584,52 @@ def sub_change_password(portal_slug):
             return jsonify({"success": False, "error": msg}), 500
         flash(msg, "danger")
         return redirect(url_for("sub_portal", portal_slug=portal_slug))
+
+@app.route("/<portal_slug>/dns-shield", methods=["POST"])
+@sub_login_required
+@limiter.limit("10/minute", key_func=get_sub_session_rate_limit_key)
+@limiter.limit("60/minute", key_func=get_sub_portal_ip_key)
+def sub_dns_shield(portal_slug):
+    if portal_slug != get_sub_path():
+        abort(404)
+    if get_system_config("sub_portal_enabled", "1") != "1":
+        abort(404)
+
+    if not verify_admin_csrf():
+        return jsonify({"success": False, "error": "Invalid or missing CSRF token. Please refresh the page and try again."}), 403
+
+    data = request.get_json(silent=True) if request.is_json else None
+    if isinstance(data, dict):
+        raw_mode = data.get("mode", "")
+    else:
+        raw_mode = request.form.get("mode", "")
+
+    mode = str(raw_mode or "").strip().lower()
+    if mode not in DNS_SHIELD_MODES:
+        return jsonify({"success": False, "error": "Invalid DNS protection mode."}), 400
+
+    sub_id = session.get("sub_user_id")
+    try:
+        conn = get_db()
+        cursor = conn.cursor()
+        cursor.execute("UPDATE users SET dns_shield = ? WHERE id = ?", (mode, sub_id))
+        conn.commit()
+        conn.close()
+
+        sync_dns_shield_now()
+
+        labels = {
+            "off": "Standard DNS (Off)",
+            "ads_scam": "Ads & Scam Protection",
+            "family": "Family Protection",
+        }
+        return jsonify({
+            "success": True,
+            "dns_shield": mode,
+            "message": f"DNS protection updated to {labels[mode]}."
+        })
+    except Exception as e:
+        return jsonify({"success": False, "error": f"Failed to update DNS protection: {e}"}), 500
 
 @app.route("/")
 @login_required
@@ -5872,7 +6042,8 @@ def build_users_backup():
             last_online_at TEXT,
             last_ip TEXT,
             max_devices INTEGER DEFAULT 10,
-            inactive_since TEXT DEFAULT NULL
+            inactive_since TEXT DEFAULT NULL,
+            dns_shield TEXT DEFAULT 'off'
         )
         """)
 

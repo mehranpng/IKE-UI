@@ -2,7 +2,7 @@
 set -e
 
 REPO_URL="https://github.com/mehranpng/IKE-UI.git"
-APP_VERSION="1.11.7"
+APP_VERSION="1.12.0"
 INSTALL_DIR="/opt/ike-ui"
 PANEL_DIR="${INSTALL_DIR}/panel"
 DB_DIR="/etc/strongswan-panel"
@@ -2112,6 +2112,9 @@ uninstall_all() {
     systemctl disable ike-rules 2>/dev/null || true
     rm -f /etc/systemd/system/ike-rules.service
     remove_abuse_protection
+    while iptables -t nat -D PREROUTING -s 10.10.10.0/24 -j IKE_DNS_SHIELD 2>/dev/null; do :; done
+    iptables -t nat -F IKE_DNS_SHIELD 2>/dev/null || true
+    iptables -t nat -X IKE_DNS_SHIELD 2>/dev/null || true
 
     systemctl daemon-reload
 
