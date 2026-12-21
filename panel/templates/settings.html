@@ -56,7 +56,7 @@
                         <h2>VPN Service Control</h2>
                         <p>Global kill switch for all VPN connections</p>
                     </div>
-                    <div class="settings-header-actions" style="display: flex; align-items: center; gap: 0.75rem;">
+                    <div class="settings-header-actions">
                         <span id="vpnStatusPill" class="status-pill {% if vpn_enabled %}status-active{% else %}status-disabled{% endif %}">
                             <span class="status-dot"></span>
                             <span id="vpnStatusPillText">{% if vpn_enabled %}Online{% else %}Stopped{% endif %}</span>
@@ -70,12 +70,12 @@
             </div>
 
             <div class="card settings-card">
-                <div class="card-header settings-header-flex">
+                <div class="card-header settings-header-flex stack-mobile">
                     <div class="settings-header-title">
                         <h2>Proxy Engine</h2>
                         <p>sing-box v{{ proxy_engine.version }}</p>
                     </div>
-                    <div class="settings-header-actions" style="display: flex; align-items: center; gap: 0.75rem;">
+                    <div class="settings-header-actions">
                         <span id="proxyEnginePill" class="status-pill {% if proxy_engine.installed %}status-active{% else %}status-disabled{% endif %}">
                             <span class="status-dot"></span>
                             <span id="proxyEnginePillText">{% if proxy_engine.installed %}Installed{% else %}Not Installed{% endif %}</span>
@@ -90,7 +90,7 @@
             </div>
 
             <div class="card settings-card" id="systemUpdateCard">
-                <div class="card-header settings-header-flex">
+                <div class="card-header settings-header-flex stack-mobile">
                     <div class="settings-header-title">
                         <h2 style="display: flex; align-items: center; gap: 0.5rem; flex-wrap: wrap;">
                             <span>System Updates</span>
@@ -98,7 +98,7 @@
                         </h2>
                         <p>Last checked: <span id="updateLastCheckedTime" data-timestamp="{{ last_update_check }}">{% if last_update_check > 0 %}Checking...{% else %}Not checked yet{% endif %}</span></p>
                     </div>
-                    <div class="settings-header-actions" style="display: flex; align-items: center; gap: 0.75rem;">
+                    <div class="settings-header-actions">
                         <span id="updateStatusPill" class="status-pill {% if update_available %}status-disabled{% else %}status-active{% endif %}" style="{% if update_available %}background: rgba(234, 179, 8, 0.15); color: var(--warning); border-color: rgba(234, 179, 8, 0.35);{% endif %}">
                             <span class="status-dot" style="{% if update_available %}background-color: var(--warning);{% endif %}"></span>
                             <span id="updateStatusPillText">{% if update_available %}v{{ latest_version }} Ready{% else %}Up to date{% endif %}</span>
@@ -250,7 +250,7 @@
                         <h2>User Account Portal</h2>
                         <p>Client self-service portal</p>
                     </div>
-                    <div class="settings-header-actions" style="display: flex; align-items: center; gap: 0.75rem;">
+                    <div class="settings-header-actions">
                         <span id="subPortalStatusPill" class="status-pill {% if sub_portal_enabled %}status-active{% else %}status-disabled{% endif %}">
                             <span class="status-dot"></span>
                             <span id="subPortalStatusPillText">{% if sub_portal_enabled %}Active{% else %}Disabled{% endif %}</span>
@@ -288,9 +288,9 @@
                 <div class="card-header settings-header-flex">
                     <div class="settings-header-title">
                         <h2>Auto-Delete Inactive Users</h2>
-                        <p>Remove inactive, expired, or depleted accounts automatically</p>
+                        <p>Remove inactive accounts automatically</p>
                     </div>
-                    <div class="settings-header-actions" style="display: flex; align-items: center; gap: 0.75rem;">
+                    <div class="settings-header-actions">
                         <span id="autoDeleteStatusPill" class="status-pill {% if auto_delete_inactive_enabled %}status-active{% else %}status-disabled{% endif %}">
                             <span class="status-dot"></span>
                             <span id="autoDeleteStatusPillText">{% if auto_delete_inactive_enabled %}Active ({{ auto_delete_inactive_days }}d){% else %}Disabled{% endif %}</span>
@@ -319,7 +319,7 @@
                             </div>
                         </div>
                         <div class="settings-row-action" style="gap: 0.5rem;">
-                            <div class="number-stepper-wrap" style="width: 115px;">
+                            <div class="number-stepper-wrap">
                                 <input type="number" id="autoDeleteDaysInput" value="{{ auto_delete_inactive_days }}" min="1" max="90" step="1" aria-label="Retention days">
                                 <div class="stepper-controls">
                                     <button type="button" class="stepper-btn" onclick="stepAutoDeleteDays(1)" title="Increase">

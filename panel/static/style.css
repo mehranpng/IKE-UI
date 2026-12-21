@@ -1407,6 +1407,12 @@ body.modal-open {
 .settings-row-action {
     display: flex;
     align-items: center;
+    gap: 0.5rem;
+}
+
+.settings-row-action .number-stepper-wrap {
+    width: 115px;
+    flex-shrink: 0;
 }
 
 .btn-preset {
@@ -3198,41 +3204,75 @@ input.input-error:focus {
     }
 }
 
+.settings-header-actions {
+    display: flex;
+    align-items: center;
+    gap: 0.65rem;
+    flex-shrink: 0;
+    flex-wrap: wrap;
+}
+
+.settings-header-actions .status-pill {
+    white-space: nowrap;
+}
+
 @media (max-width: 600px) {
     .settings-row {
         flex-direction: column;
         align-items: stretch;
-        gap: 1rem;
-        padding: 1.05rem 1rem;
+        gap: 0.85rem;
+        padding: 1rem;
     }
 
     .settings-row-info {
-        min-width: 100%;
+        min-width: 0;
+        width: 100%;
     }
 
     .settings-row-actions {
         width: 100%;
         display: flex;
         flex-direction: row;
+        flex-wrap: nowrap;
+        align-items: center;
         gap: 0.5rem;
     }
 
-    .settings-row-actions .btn {
+    .settings-row-actions .btn:not(.btn-icon) {
         flex: 1;
+        min-width: 0;
         justify-content: center;
         text-align: center;
         padding: 0.6rem 0.75rem;
-        font-size: 0.8rem;
+        font-size: 0.82rem;
+    }
+
+    .settings-row-actions .btn-icon {
+        flex: 0 0 auto;
+        width: 40px;
+        height: 40px;
+        padding: 0;
+        justify-content: center;
     }
 
     .settings-row-action {
         width: 100%;
+        display: flex;
+        align-items: center;
+        gap: 0.5rem;
     }
 
     .settings-row-action .btn {
+        flex: 1;
         width: 100%;
         justify-content: center;
         text-align: center;
+        min-height: 40px;
+    }
+
+    .settings-row-action .number-stepper-wrap {
+        flex: 0 0 110px;
+        width: 110px;
     }
 
     .settings-status-box {
@@ -3247,23 +3287,34 @@ input.input-error:focus {
     }
 
     .settings-header-flex {
-        align-items: flex-start;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: 0.75rem;
+    }
+
+    .settings-header-actions {
+        margin-left: auto;
+        justify-content: flex-end;
+    }
+
+    .settings-header-actions .btn {
+        white-space: nowrap;
     }
 }
 
 @media (max-width: 480px) {
     .settings-main {
         margin: 1rem auto;
-        padding: 0 0.65rem;
+        padding: 0 0.75rem;
     }
 
     .settings-card .card-header,
     .settings-card .card-body {
-        padding: 1.15rem 0.85rem;
+        padding: 1rem 0.9rem;
     }
 
     .settings-row {
-        padding: 0.95rem 0.85rem;
+        padding: 0.9rem 0.85rem;
     }
 
     .settings-status-box {
@@ -3271,16 +3322,35 @@ input.input-error:focus {
     }
 
     .settings-header-title h2 {
-        font-size: 1.15rem;
+        font-size: 1.1rem;
+    }
+
+    .settings-header-flex.stack-mobile {
+        flex-direction: column;
+        align-items: stretch;
+    }
+
+    .settings-header-flex.stack-mobile .settings-header-actions {
+        width: 100%;
+        margin-left: 0;
+        justify-content: space-between;
     }
 
     .settings-row-actions {
-        flex-direction: column;
+        flex-direction: row;
         width: 100%;
     }
 
-    .settings-row-actions .btn {
-        width: 100%;
+    .settings-row-actions .btn:not(.btn-icon) {
+        flex: 1;
+        width: auto;
+        min-height: 40px;
+    }
+
+    .settings-row-actions .btn-icon {
+        width: 40px;
+        height: 40px;
+        flex: 0 0 40px;
     }
 }
 
