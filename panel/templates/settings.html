@@ -50,352 +50,78 @@
                 {% endif %}
             {% endwith %}
 
-            <div class="card settings-card">
-                <div class="card-header settings-header-flex">
-                    <div class="settings-header-title">
-                        <h2>VPN Service Control</h2>
-                        <p>Global kill switch to block or allow all VPN connections</p>
-                    </div>
-                    <label class="switch-toggle-lg">
-                        <input type="checkbox" id="vpnStatusToggle" {% if vpn_enabled %}checked{% endif %} onchange="onVpnToggleChange(this)">
-                        <span class="switch-slider"></span>
-                    </label>
-                </div>
-                <div class="card-body">
-                    <div class="settings-status-box">
-                        <div class="settings-status-info">
-                            <div class="settings-status-text">
-                                <div class="settings-status-title" id="vpnStatusTitle">
-                                    {% if vpn_enabled %}Service Active & Accepting Connections{% else %}Service Disabled (Maintenance Mode){% endif %}
-                                </div>
-                                <div class="settings-status-desc" id="vpnStatusSub">
-                                    {% if vpn_enabled %}VPN clients can connect and authenticate normally.{% else %}All client sessions are terminated and new connections are blocked.{% endif %}
-                                </div>
-                            </div>
-                        </div>
-                        <span id="vpnStatusPill" class="status-pill {% if vpn_enabled %}status-active{% else %}status-disabled{% endif %}">
-                            <span class="status-dot"></span>
-                            <span id="vpnStatusPillText">{% if vpn_enabled %}Online{% else %}Stopped{% endif %}</span>
-                        </span>
-                    </div>
-                </div>
-            </div>
-
-            <div class="card settings-card">
-                <div class="card-header settings-header-flex">
-                    <div class="settings-header-title">
-                        <h2>Proxy Engine</h2>
-                        <p>sing-box v{{ proxy_engine.version }}</p>
-                    </div>
-                    <div class="settings-header-actions" style="display: flex; align-items: center; gap: 0.75rem;">
-                        <span id="proxyEnginePill" class="status-pill {% if proxy_engine.installed %}status-active{% else %}status-disabled{% endif %}">
-                            <span class="status-dot"></span>
-                            <span id="proxyEnginePillText">{% if proxy_engine.installed %}Installed{% else %}Not Installed{% endif %}</span>
-                        </span>
-                        {% if not proxy_engine.installed %}
-                        <button type="button" class="btn btn-primary btn-sm" id="btnInstallProxyEngine" onclick="installProxyEngine()">
-                            Install Engine
-                        </button>
-                        {% endif %}
-                    </div>
-                </div>
-            </div>
-
-            <div class="card settings-card" id="systemUpdateCard">
-                <div class="card-header settings-header-flex">
-                    <div class="settings-header-title">
-                        <h2>System Updates</h2>
-                        <p>Official stable releases and version management</p>
-                    </div>
-                    <div class="settings-header-actions">
-                        <button type="button" class="btn btn-secondary btn-sm" id="btnCheckUpdate" onclick="manualCheckUpdate()">
-                            {% include 'icons/refresh.svg' %}
-                            <span id="btnCheckUpdateText">Check for Updates</span>
-                        </button>
-                    </div>
-                </div>
-                <div class="card-body settings-card-body-stack">
-                    <div class="settings-status-box" id="updateStatusBox">
-                        <div class="settings-status-info">
-                            <div class="settings-status-text">
-                                <div class="settings-status-title" id="updateStatusTitle">
-                                    {% if update_available %}
-                                        {% if is_newer_commit and latest_commit %}
-                                            New Build Available: <span style="color: var(--accent-yellow, var(--warning));">v{{ latest_version }} ({{ latest_commit }})</span>
-                                        {% else %}
-                                            New Version Available: <span style="color: var(--accent-yellow, var(--warning));">v{{ latest_version }}</span>
-                                        {% endif %}
-                                    {% else %}
-                                        Panel is Up to Date (v{{ app_version }}{% if current_commit %} - {{ current_commit }}{% endif %})
-                                    {% endif %}
-                                </div>
-                                <div class="settings-status-desc" id="updateStatusDesc">
-                                    {% if update_available %}
-                                        {% if is_newer_commit and latest_commit %}
-                                            A new build/commit is available for version v{{ latest_version }}. Active VPN connections will not be interrupted.
-                                        {% else %}
-                                            A newer stable release is available for your system. Active VPN connections will not be interrupted during update.
-                                        {% endif %}
-                                    {% else %}
-                                        You are currently running the latest official stable release.
-                                    {% endif %}
-                                </div>
-                            </div>
-                        </div>
-                        <span id="updateStatusPill" class="status-pill {% if update_available %}status-disabled{% else %}status-active{% endif %}" style="{% if update_available %}background: rgba(234, 179, 8, 0.15); color: var(--warning); border-color: rgba(234, 179, 8, 0.35);{% endif %}">
-                            <span class="status-dot" style="{% if update_available %}background-color: var(--warning);{% endif %}"></span>
-                            <span id="updateStatusPillText">{% if update_available %}Update Ready{% else %}Up to date{% endif %}</span>
-                        </span>
-                    </div>
-
-                    <div id="updateAvailableSection" style="{% if update_available %}display: block;{% else %}display: none;{% endif %}">
-                        <div class="update-status-highlight update-available">
-                            <div style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 0.85rem;">
-                                <div>
-                                    <div style="font-weight: 700; font-size: 0.94rem; color: var(--text-primary); display: flex; align-items: center; gap: 0.5rem;">
-                                        {% include 'icons/rocket.svg' %}
-                                        <span id="updateTargetVersionTitle">IKE-UI v{{ latest_version }}{% if is_newer_commit and latest_commit %} ({{ latest_commit }}){% endif %}</span>
-                                    </div>
-                                    <div style="display: flex; align-items: center; gap: 0.45rem; font-size: 0.78rem; color: var(--text-secondary); margin-top: 0.4rem; flex-wrap: wrap;">
-                                        <span class="update-version-pill" style="padding: 2px 7px; font-size: 0.75rem;">v{{ app_version }}{% if current_commit %} ({{ current_commit }}){% endif %}</span>
-                                        <span style="color: var(--text-muted);">&rarr;</span>
-                                        <span class="update-version-pill target" style="padding: 2px 7px; font-size: 0.75rem;">v<span id="updateTargetVersionText">{{ latest_version }}{% if is_newer_commit and latest_commit %} ({{ latest_commit }}){% endif %}</span></span>
-                                    </div>
-                                </div>
-                                <button type="button" class="btn btn-primary" id="btnOpenUpdateModal" onclick="openUpdateModal()">
-                                    {% include 'icons/download.svg' %}
-                                    <span>Update Now</span>
-                                </button>
-                            </div>
-                            {% if update_release_notes %}
-                            <div class="update-release-notes" id="updateReleaseNotes">{{ update_release_notes }}</div>
-                            {% else %}
-                            <div class="update-release-notes" id="updateReleaseNotes" style="display: none;"></div>
-                            {% endif %}
-                        </div>
-                    </div>
-
-                    <div id="updateProgressContainer" class="update-progress-container" style="display: none;">
-                        <div style="display: flex; justify-content: space-between; align-items: center;">
-                            <div style="display: flex; align-items: center; gap: 0.6rem;">
-                                <span class="btn-spinner" aria-hidden="true"></span>
-                                <span style="font-weight: 700; font-size: 0.88rem; color: var(--text-primary);" id="updateCurrentStepText">Updating panel...</span>
-                            </div>
-                            <span style="font-family: var(--font-mono); font-weight: 700; font-size: 0.84rem; color: var(--text-primary);" id="updatePercentText">0%</span>
-                        </div>
-                        <div class="update-progress-bar-wrap">
-                            <div class="update-progress-bar-fill" id="updateProgressBarFill"></div>
-                        </div>
-                        <div class="update-log-terminal" id="updateLogTerminal">Connecting to update worker...</div>
-                    </div>
-
-                    <div class="update-meta-footer">
-                        <div class="update-meta-left">
-                            {% include 'icons/clock.svg' %}
-                            <span class="update-meta-label">Last Checked:</span>
-                            <span id="updateLastCheckedTime" class="update-meta-time" data-timestamp="{{ last_update_check }}">
-                                {% if last_update_check > 0 %}Checking...{% else %}Not checked yet{% endif %}
-                            </span>
-                        </div>
-                        <div class="update-meta-right">
-                            <span>Update Channel:</span>
-                            <span class="settings-badge-cyan" style="font-size: 0.72rem; padding: 2px 7px;">Official Stable</span>
-                        </div>
-                    </div>
-
-                </div>
-            </div>
-
+            <!-- 1. Service & Portal -->
             <div class="card settings-card">
                 <div class="card-header">
-                    <h2>API Access & Integrations</h2>
-                    <p>Connect external tools, automation scripts, or bot integrations via REST API</p>
+                    <h2>Service & Portal</h2>
                 </div>
                 <div class="card-body settings-card-body-stack">
 
                     <div class="settings-row">
                         <div class="settings-row-info">
                             <div class="settings-row-label">
-                                {% include 'icons/key.svg' %}
-                                <span class="settings-row-title">API Key</span>
-                                <span id="apiKeyBadge">{% if api_key_created %}<span class="settings-badge-cyan">Active</span>{% else %}<span class="settings-badge-yellow">Not Configured</span>{% endif %}</span>
+                                <span class="settings-row-title">VPN Service</span>
+                                <span id="vpnStatusPill" class="status-pill {% if vpn_enabled %}status-active{% else %}status-disabled{% endif %}">
+                                    <span class="status-dot"></span>
+                                    <span id="vpnStatusPillText">{% if vpn_enabled %}Online{% else %}Stopped{% endif %}</span>
+                                </span>
                             </div>
-                            <div id="apiKeyMaskText" style="font-family: var(--font-mono); font-size: 0.84rem; font-weight: 700; color: var(--accent-cyan); margin: 0.35rem 0 0.25rem;">{% if api_key_created %}{{ api_key_mask }}{% else %}No API key configured{% endif %}</div>
-                            <div class="settings-row-desc">
-                                Authenticate requests using Bearer token or X-API-Key header. Generating a new key will immediately revoke the existing one.
-                            </div>
+                            <div class="settings-row-desc">Allow or block all client VPN connections.</div>
                         </div>
-
                         <div class="settings-row-action">
-                            <button type="button" class="btn btn-primary" onclick="openApiKeyModal()">
-                                {% include 'icons/key.svg' %}
-                                {% if api_key_created %}Regenerate Key{% else %}Create API Key{% endif %}
-                            </button>
+                            <label class="switch-toggle-lg">
+                                <input type="checkbox" id="vpnStatusToggle" {% if vpn_enabled %}checked{% endif %} onchange="onVpnToggleChange(this)">
+                                <span class="switch-slider"></span>
+                            </label>
                         </div>
                     </div>
 
                     <div class="settings-row">
                         <div class="settings-row-info">
                             <div class="settings-row-label">
-                                {% include 'icons/info.svg' %}
-                                <span class="settings-row-title">API Endpoint</span>
-                                <span class="settings-badge-cyan">v1 REST API</span>
+                                <span class="settings-row-title">User Account Portal</span>
+                                <span class="settings-badge-cyan" id="subPathBadge">/{{ sub_path }}</span>
+                                <span id="subPortalStatusPill" class="status-pill {% if sub_portal_enabled %}status-active{% else %}status-disabled{% endif %}">
+                                    <span class="status-dot"></span>
+                                    <span id="subPortalStatusPillText">{% if sub_portal_enabled %}Active{% else %}Disabled{% endif %}</span>
+                                </span>
                             </div>
-                            <div id="apiBaseUrlVal" style="font-family: var(--font-mono); font-size: 0.84rem; font-weight: 700; color: var(--accent-cyan); margin: 0.35rem 0 0.25rem; overflow-wrap: anywhere;">{{ api_base_url }}</div>
-                            <div class="settings-row-desc">
-                                Endpoints to automate user management, check live server metrics, and download or restore database backups.
-                            </div>
+                            <div id="subPortalUrlText" style="font-family: var(--font-mono); font-size: 0.82rem; font-weight: 700; color: var(--accent-cyan); margin-top: 0.25rem; overflow-wrap: anywhere;">{{ sub_portal_url }}</div>
                         </div>
-
-                        <div class="settings-row-action">
-                            <button type="button" class="btn btn-secondary" onclick="copyApiBaseUrl(this)" title="Copy API Base URL">
+                        <div class="settings-row-actions" style="align-items: center;">
+                            <button type="button" class="btn btn-secondary btn-icon" onclick="copySubPortalUrl(this)" title="Copy Portal URL" aria-label="Copy Portal URL">
                                 {% include 'icons/copy.svg' %}
-                                Copy URL
                             </button>
+                            <button type="button" class="btn btn-secondary btn-sm" onclick="openSubPathModal()">
+                                {% include 'icons/edit.svg' %}
+                                Change Path
+                            </button>
+                            <label class="switch-toggle-lg" style="margin-left: 0.2rem;">
+                                <input type="checkbox" id="subPortalToggle" {% if sub_portal_enabled %}checked{% endif %} onchange="onSubPortalToggleChange(this)">
+                                <span class="switch-slider"></span>
+                            </label>
                         </div>
-                    </div>
-
-                    <div class="settings-row" id="apiStatsRow">
-                        <div class="settings-row-info" style="width: 100%;">
-                            <div class="settings-row-label" style="display: flex; justify-content: space-between; align-items: center; width: 100%;">
-                                <div style="display: flex; align-items: center; gap: 0.5rem;">
-                                    {% include 'icons/chart.svg' %}
-                                    <span class="settings-row-title">API Request Statistics</span>
-                                </div>
-                                <button type="button" class="btn-preset" id="btnRefreshApiStats" onclick="refreshApiStats(this)" title="Refresh API Statistics" style="display: inline-flex; align-items: center; gap: 5px;">
-                                    {% include 'icons/refresh.svg' %}
-                                    <span>Refresh</span>
-                                </button>
-                            </div>
-                            <div class="settings-row-desc" style="margin-bottom: 0.85rem;">
-                                Incoming REST API requests.
-                            </div>
-
-                            <div class="api-stats-grid">
-                                <div class="api-stat-item">
-                                    <span class="api-stat-label">This Month</span>
-                                    <div class="api-stat-val" id="apiStatCurrentMonth">{{ "{:,}".format(api_stats.current_month) if api_stats else 0 }}</div>
-                                </div>
-
-                                <div class="api-stat-item">
-                                    <span class="api-stat-label">Past 7 Days</span>
-                                    <div class="api-stat-val" id="apiStatPast7Days">{{ "{:,}".format(api_stats.past_7_days) if api_stats else 0 }}</div>
-                                </div>
-
-                                <div class="api-stat-item">
-                                    <span class="api-stat-label">Today</span>
-                                    <div class="api-stat-val" id="apiStatToday">{{ "{:,}".format(api_stats.today) if api_stats else 0 }}</div>
-                                </div>
-
-                                <div class="api-stat-item">
-                                    <span class="api-stat-label">Past 1 Hour</span>
-                                    <div class="api-stat-val" id="apiStatPast1Hour">{{ "{:,}".format(api_stats.past_1_hour) if api_stats else 0 }}</div>
-                                </div>
-                            </div>
-                        </div>
-                    </div>
-
-                    <div class="api-doc-actions" style="margin-top: 0.25rem;">
-                        <a class="btn btn-secondary" href="{{ url_for('api_docs') }}" target="_blank" rel="noopener">
-                            {% include 'icons/document.svg' %}
-                            View Docs
-                        </a>
-                    </div>
-
-                </div>
-            </div>
-
-            <div class="card settings-card">
-                <div class="card-header settings-header-flex">
-                    <div class="settings-header-title">
-                        <h2>User Account Portal</h2>
-                        <p>Client self-service portal for usage and passwords</p>
-                    </div>
-                    <label class="switch-toggle-lg">
-                        <input type="checkbox" id="subPortalToggle" {% if sub_portal_enabled %}checked{% endif %} onchange="onSubPortalToggleChange(this)">
-                        <span class="switch-slider"></span>
-                    </label>
-                </div>
-                <div class="card-body">
-                    <div class="settings-status-box">
-                        <div class="settings-status-info">
-                            <div class="settings-status-text">
-                                <div class="settings-status-title" id="subPortalStatusTitle">
-                                    {% if sub_portal_enabled %}Portal Active & Accessible{% else %}Portal Disabled (404 Not Found){% endif %}
-                                </div>
-                                <div class="settings-status-desc" id="subPortalStatusSub">
-                                    {% if sub_portal_enabled %}Users can log in at the portal address with their VPN credentials.{% else %}Access to /sub is blocked.{% endif %}
-                                </div>
-                            </div>
-                        </div>
-                        <span id="subPortalStatusPill" class="status-pill {% if sub_portal_enabled %}status-active{% else %}status-disabled{% endif %}">
-                            <span class="status-dot"></span>
-                            <span id="subPortalStatusPillText">{% if sub_portal_enabled %}Active{% else %}Disabled{% endif %}</span>
-                        </span>
-                    </div>
-
-                    <div style="margin-top: 1rem; background: var(--bg-surface); border: 1px solid var(--border-dark); border-radius: var(--radius-md); padding: 0.75rem 1rem; display: flex; align-items: center; justify-content: space-between; gap: 0.75rem;">
-                        <div style="display: flex; flex-direction: column; gap: 0.2rem; min-width: 0;">
-                            <span style="font-size: 0.75rem; font-weight: 700; color: var(--text-muted); text-transform: uppercase; letter-spacing: 0.05em;">Portal URL</span>
-                            <span id="subPortalUrlText" style="font-family: var(--font-mono); font-size: 0.88rem; font-weight: 700; color: var(--accent-cyan); overflow: hidden; text-overflow: ellipsis; white-space: nowrap;">{{ sub_portal_url }}</span>
-                        </div>
-                        <button type="button" class="btn btn-secondary btn-icon" onclick="copySubPortalUrl(this)" title="Copy Portal URL" aria-label="Copy Portal URL" style="flex-shrink: 0;">
-                            {% include 'icons/copy.svg' %}
-                        </button>
-                    </div>
-                </div>
-            </div>
-
-            <div class="card settings-card">
-                <div class="card-header settings-header-flex">
-                    <div class="settings-header-title">
-                        <h2>Auto-Delete Inactive Users</h2>
-                        <p>Automatically remove disabled, expired, or data-depleted accounts after a retention period</p>
-                    </div>
-                    <label class="switch-toggle-lg">
-                        <input type="checkbox" id="autoDeleteInactiveToggle" {% if auto_delete_inactive_enabled %}checked{% endif %} onchange="onAutoDeleteToggleChange(this)">
-                        <span class="switch-slider"></span>
-                    </label>
-                </div>
-                <div class="card-body settings-card-body-stack">
-                    <div class="settings-status-box">
-                        <div class="settings-status-info">
-                            <div class="settings-status-text">
-                                <div class="settings-status-title" id="autoDeleteStatusTitle">
-                                    {% if auto_delete_inactive_enabled %}Auto-Delete Active ({{ auto_delete_inactive_days }} Day{{ 's' if auto_delete_inactive_days != 1 else '' }}){% else %}Auto-Delete Disabled{% endif %}
-                                </div>
-                                <div class="settings-status-desc" id="autoDeleteStatusSub">
-                                    {% if auto_delete_inactive_enabled %}Inactive accounts will be permanently removed {{ auto_delete_inactive_days }} day{{ 's' if auto_delete_inactive_days != 1 else '' }} after becoming inactive.{% else %}Inactive, expired, and depleted accounts are kept until removed manually.{% endif %}
-                                </div>
-                            </div>
-                        </div>
-                        <span id="autoDeleteStatusPill" class="status-pill {% if auto_delete_inactive_enabled %}status-active{% else %}status-disabled{% endif %}">
-                            <span class="status-dot"></span>
-                            <span id="autoDeleteStatusPillText">{% if auto_delete_inactive_enabled %}Active{% else %}Disabled{% endif %}</span>
-                        </span>
                     </div>
 
                     <div class="settings-row">
                         <div class="settings-row-info">
                             <div class="settings-row-label">
-                                {% include 'icons/clock.svg' %}
-                                <span class="settings-row-title">Retention Period (Days)</span>
-                                <span class="settings-badge-yellow">1 – 90 Days</span>
+                                <span class="settings-row-title">Auto-Delete Inactive Users</span>
+                                <span id="autoDeleteStatusPill" class="status-pill {% if auto_delete_inactive_enabled %}status-active{% else %}status-disabled{% endif %}">
+                                    <span class="status-dot"></span>
+                                    <span id="autoDeleteStatusPillText">{% if auto_delete_inactive_enabled %}{{ auto_delete_inactive_days }}d{% else %}Off{% endif %}</span>
+                                </span>
                             </div>
-                            <div class="settings-row-desc">
-                                Applies to accounts disabled manually, expired by date, or out of traffic. Re-enabling an account resets its timer.
-                            </div>
-                            <div style="display: flex; flex-wrap: wrap; gap: 0.4rem; margin-top: 0.65rem;">
-                                <button type="button" class="btn-preset" onclick="setAutoDeletePreset(1)">1d</button>
+                            <div class="settings-row-desc">Remove disabled, expired, or depleted accounts after retention days.</div>
+                            <div style="display: flex; flex-wrap: wrap; gap: 0.35rem; margin-top: 0.5rem;">
                                 <button type="button" class="btn-preset" onclick="setAutoDeletePreset(7)">7d</button>
                                 <button type="button" class="btn-preset" onclick="setAutoDeletePreset(14)">14d</button>
                                 <button type="button" class="btn-preset" onclick="setAutoDeletePreset(30)">30d</button>
                                 <button type="button" class="btn-preset" onclick="setAutoDeletePreset(60)">60d</button>
-                                <button type="button" class="btn-preset" onclick="setAutoDeletePreset(90)">90d</button>
                             </div>
                         </div>
-                        <div class="settings-row-action" style="gap: 0.5rem;">
-                            <div class="number-stepper-wrap" style="width: 115px;">
+                        <div class="settings-row-actions" style="align-items: center;">
+                            <div class="number-stepper-wrap" style="width: 96px;">
                                 <input type="number" id="autoDeleteDaysInput" value="{{ auto_delete_inactive_days }}" min="1" max="90" step="1" aria-label="Retention days">
                                 <div class="stepper-controls">
                                     <button type="button" class="stepper-btn" onclick="stepAutoDeleteDays(1)" title="Increase">
@@ -406,18 +132,42 @@
                                     </button>
                                 </div>
                             </div>
-                            <button type="button" class="btn btn-primary" id="btnSaveAutoDeleteDays" onclick="saveAutoDeleteDays(this)">
-                                Save
-                            </button>
+                            <button type="button" class="btn btn-secondary btn-sm" id="btnSaveAutoDeleteDays" onclick="saveAutoDeleteDays(this)">Save</button>
+                            <label class="switch-toggle-lg" style="margin-left: 0.2rem;">
+                                <input type="checkbox" id="autoDeleteInactiveToggle" {% if auto_delete_inactive_enabled %}checked{% endif %} onchange="onAutoDeleteToggleChange(this)">
+                                <span class="switch-slider"></span>
+                            </label>
                         </div>
                     </div>
+
+                    <div class="settings-row">
+                        <div class="settings-row-info">
+                            <div class="settings-row-label">
+                                <span class="settings-row-title">Proxy Engine</span>
+                                <span class="settings-badge-cyan">sing-box v{{ proxy_engine.version }}</span>
+                            </div>
+                            <div class="settings-row-desc">Required only for per-user outbound proxy routing.</div>
+                        </div>
+                        <div class="settings-row-actions" style="align-items: center;">
+                            <span id="proxyEnginePill" class="status-pill {% if proxy_engine.installed %}status-active{% else %}status-disabled{% endif %}">
+                                <span class="status-dot"></span>
+                                <span id="proxyEnginePillText">{% if proxy_engine.installed %}Installed{% else %}Not Installed{% endif %}</span>
+                            </span>
+                            {% if not proxy_engine.installed %}
+                            <button type="button" class="btn btn-primary btn-sm" id="btnInstallProxyEngine" onclick="installProxyEngine()">
+                                Install Engine
+                            </button>
+                            {% endif %}
+                        </div>
+                    </div>
+
                 </div>
             </div>
 
+            <!-- 2. Access & Security -->
             <div class="card settings-card">
                 <div class="card-header">
-                    <h2>Admin Security & Panel Access</h2>
-                    <p>Manage administrator credentials and web panel access path</p>
+                    <h2>Access & Security</h2>
                 </div>
                 <div class="card-body settings-card-body-stack">
 
@@ -425,18 +175,15 @@
                         <div class="settings-row-info">
                             <div class="settings-row-label">
                                 {% include 'icons/lock.svg' %}
-                                <span class="settings-row-title">Panel Administrator</span>
+                                <span class="settings-row-title">Administrator</span>
                                 <span class="settings-badge-admin">{{ current_admin }}</span>
                             </div>
-                            <div class="settings-row-desc">
-                                Update administrator username or password. Modifying credentials will require signing in again.
-                            </div>
+                            <div class="settings-row-desc">Change admin username or password.</div>
                         </div>
-
                         <div class="settings-row-action">
-                            <button type="button" class="btn btn-primary" onclick="openCredentialsModal()">
+                            <button type="button" class="btn btn-primary btn-sm" onclick="openCredentialsModal()">
                                 {% include 'icons/edit.svg' %}
-                                Change Credentials
+                                Change
                             </button>
                         </div>
                     </div>
@@ -446,15 +193,12 @@
                             <div class="settings-row-label">
                                 {% include 'icons/link.svg' %}
                                 <span class="settings-row-title">Panel Secret Path</span>
-                                <span class="settings-badge-cyan">{% if panel_path %}/{{ panel_path }}{% else %}/ (Root){% endif %}</span>
+                                <span class="settings-badge-cyan" id="panelPathBadge">{% if panel_path %}/{{ panel_path }}{% else %}/ (Root){% endif %}</span>
                             </div>
-                            <div class="settings-row-desc">
-                                Customize the secret URL path prefix required to access this web management panel.
-                            </div>
+                            <div class="settings-row-desc">URL prefix for this admin panel.</div>
                         </div>
-
                         <div class="settings-row-action">
-                            <button type="button" class="btn btn-secondary" onclick="openPathModal()">
+                            <button type="button" class="btn btn-secondary btn-sm" onclick="openPathModal()">
                                 {% include 'icons/edit.svg' %}
                                 Change Path
                             </button>
@@ -465,49 +209,193 @@
                         <div class="settings-row-info">
                             <div class="settings-row-label">
                                 {% include 'icons/clock.svg' %}
-                                <span class="settings-row-title">Session Expiration</span>
+                                <span class="settings-row-title">Session Timeout</span>
                                 <span class="settings-badge-yellow" id="sessionTimeoutBadge">{{ session_timeout }} mins ({{ session_timeout_formatted }})</span>
                             </div>
-                            <div class="settings-row-desc">
-                                Admin login lifetime in minutes (default: 4320).
-                            </div>
+                            <div class="settings-row-desc">Admin login lifetime before re-authentication.</div>
                         </div>
-
                         <div class="settings-row-action">
-                            <button type="button" class="btn btn-secondary" onclick="openSessionTimeoutModal()">
-                                {% include 'icons/clock.svg' %}
-                                Change Timeout
+                            <button type="button" class="btn btn-secondary btn-sm" onclick="openSessionTimeoutModal()">
+                                {% include 'icons/edit.svg' %}
+                                Change
                             </button>
                         </div>
                     </div>
+
                 </div>
             </div>
 
+            <!-- 3. API & Integrations -->
             <div class="card settings-card">
-                <div class="card-header">
-                    <h2>Database Backup & Restore</h2>
-                    <p>Export panel data or restore user accounts from a database file</p>
+                <div class="card-header settings-header-flex">
+                    <div class="settings-header-title">
+                        <h2>API & Integrations</h2>
+                    </div>
+                    <div class="settings-header-actions">
+                        <a class="btn btn-secondary btn-sm" href="{{ url_for('api_docs') }}" target="_blank" rel="noopener">
+                            {% include 'icons/document.svg' %}
+                            View Docs
+                        </a>
+                    </div>
                 </div>
                 <div class="card-body settings-card-body-stack">
 
                     <div class="settings-row">
                         <div class="settings-row-info">
                             <div class="settings-row-label">
-                                {% include 'icons/users.svg' %}
-                                <span class="settings-row-title">Users Database</span>
-                                <span class="settings-badge-cyan">Users Only</span>
+                                {% include 'icons/key.svg' %}
+                                <span class="settings-row-title">API Key</span>
+                                <span id="apiKeyBadge">{% if api_key_created %}<span class="settings-badge-cyan">Active</span>{% else %}<span class="settings-badge-yellow">Not Set</span>{% endif %}</span>
                             </div>
-                            <div class="settings-row-desc">
-                                Export or restore VPN user accounts and quotas.
+                            <div id="apiKeyMaskText" style="font-family: var(--font-mono); font-size: 0.82rem; font-weight: 700; color: var(--accent-cyan); margin-top: 0.25rem;">{% if api_key_created %}{{ api_key_mask }}{% else %}No API key configured{% endif %}</div>
+                        </div>
+                        <div class="settings-row-action">
+                            <button type="button" class="btn btn-primary btn-sm" onclick="openApiKeyModal()">
+                                {% include 'icons/key.svg' %}
+                                {% if api_key_created %}Regenerate{% else %}Create Key{% endif %}
+                            </button>
+                        </div>
+                    </div>
+
+                    <div class="settings-row">
+                        <div class="settings-row-info">
+                            <div class="settings-row-label">
+                                {% include 'icons/info.svg' %}
+                                <span class="settings-row-title">Endpoint</span>
+                                <span class="settings-badge-cyan">v1</span>
+                            </div>
+                            <div id="apiBaseUrlVal" style="font-family: var(--font-mono); font-size: 0.82rem; font-weight: 700; color: var(--accent-cyan); margin-top: 0.25rem; overflow-wrap: anywhere;">{{ api_base_url }}</div>
+                        </div>
+                        <div class="settings-row-action">
+                            <button type="button" class="btn btn-secondary btn-sm" onclick="copyApiBaseUrl(this)" title="Copy API Base URL">
+                                {% include 'icons/copy.svg' %}
+                                Copy URL
+                            </button>
+                        </div>
+                    </div>
+
+                    <div class="settings-row" id="apiStatsRow">
+                        <div class="settings-row-info" style="width: 100%;">
+                            <div class="settings-row-label" style="display: flex; justify-content: space-between; align-items: center; width: 100%; margin-bottom: 0.65rem;">
+                                <div style="display: flex; align-items: center; gap: 0.5rem;">
+                                    {% include 'icons/chart.svg' %}
+                                    <span class="settings-row-title">Request Statistics</span>
+                                </div>
+                                <button type="button" class="btn-preset" id="btnRefreshApiStats" onclick="refreshApiStats(this)" title="Refresh API Statistics" style="display: inline-flex; align-items: center; gap: 5px;">
+                                    {% include 'icons/refresh.svg' %}
+                                    <span>Refresh</span>
+                                </button>
+                            </div>
+                            <div class="api-stats-grid">
+                                <div class="api-stat-item">
+                                    <span class="api-stat-label">This Month</span>
+                                    <div class="api-stat-val" id="apiStatCurrentMonth">{{ "{:,}".format(api_stats.current_month) if api_stats else 0 }}</div>
+                                </div>
+                                <div class="api-stat-item">
+                                    <span class="api-stat-label">Past 7 Days</span>
+                                    <div class="api-stat-val" id="apiStatPast7Days">{{ "{:,}".format(api_stats.past_7_days) if api_stats else 0 }}</div>
+                                </div>
+                                <div class="api-stat-item">
+                                    <span class="api-stat-label">Today</span>
+                                    <div class="api-stat-val" id="apiStatToday">{{ "{:,}".format(api_stats.today) if api_stats else 0 }}</div>
+                                </div>
+                                <div class="api-stat-item">
+                                    <span class="api-stat-label">Past 1 Hour</span>
+                                    <div class="api-stat-val" id="apiStatPast1Hour">{{ "{:,}".format(api_stats.past_1_hour) if api_stats else 0 }}</div>
+                                </div>
+                            </div>
+                        </div>
+                    </div>
+
+                </div>
+            </div>
+
+            <!-- 4. System & Backups -->
+            <div class="card settings-card" id="systemUpdateCard">
+                <div class="card-header">
+                    <h2>System & Backups</h2>
+                </div>
+                <div class="card-body settings-card-body-stack">
+
+                    <div class="settings-row" style="flex-direction: column; align-items: stretch; gap: 0.85rem;">
+                        <div style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 0.75rem;">
+                            <div class="settings-row-info">
+                                <div class="settings-row-label">
+                                    {% include 'icons/rocket.svg' %}
+                                    <span class="settings-row-title">System Updates</span>
+                                    <span class="settings-badge-cyan">v{{ app_version }}{% if current_commit %} · {{ current_commit }}{% endif %}</span>
+                                    <span id="updateStatusPill" class="status-pill {% if update_available %}status-disabled{% else %}status-active{% endif %}" style="{% if update_available %}background: rgba(234, 179, 8, 0.15); color: var(--warning); border-color: rgba(234, 179, 8, 0.35);{% endif %}">
+                                        <span class="status-dot" style="{% if update_available %}background-color: var(--warning);{% endif %}"></span>
+                                        <span id="updateStatusPillText">{% if update_available %}v{{ latest_version }} ready{% else %}Up to date{% endif %}</span>
+                                    </span>
+                                </div>
+                                <div class="settings-row-desc" style="margin-top: 0.25rem;">
+                                    Last checked: <span id="updateLastCheckedTime" data-timestamp="{{ last_update_check }}">{% if last_update_check > 0 %}Checking...{% else %}Not checked yet{% endif %}</span>
+                                </div>
+                            </div>
+                            <div class="settings-row-action">
+                                <button type="button" class="btn btn-secondary btn-sm" id="btnCheckUpdate" onclick="manualCheckUpdate()">
+                                    {% include 'icons/refresh.svg' %}
+                                    <span id="btnCheckUpdateText">Check</span>
+                                </button>
                             </div>
                         </div>
 
+                        <div id="updateAvailableSection" style="{% if update_available %}display: block;{% else %}display: none;{% endif %}">
+                            <div class="update-status-highlight update-available">
+                                <div style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 0.85rem;">
+                                    <div>
+                                        <div style="font-weight: 700; font-size: 0.92rem; color: var(--text-primary); display: flex; align-items: center; gap: 0.5rem;">
+                                            <span id="updateTargetVersionTitle">IKE-UI v{{ latest_version }}{% if is_newer_commit and latest_commit %} ({{ latest_commit }}){% endif %}</span>
+                                        </div>
+                                        <div style="display: flex; align-items: center; gap: 0.45rem; font-size: 0.78rem; color: var(--text-secondary); margin-top: 0.35rem; flex-wrap: wrap;">
+                                            <span class="update-version-pill" style="padding: 2px 7px; font-size: 0.75rem;">v{{ app_version }}{% if current_commit %} ({{ current_commit }}){% endif %}</span>
+                                            <span style="color: var(--text-muted);">&rarr;</span>
+                                            <span class="update-version-pill target" style="padding: 2px 7px; font-size: 0.75rem;">v<span id="updateTargetVersionText">{{ latest_version }}{% if is_newer_commit and latest_commit %} ({{ latest_commit }}){% endif %}</span></span>
+                                        </div>
+                                    </div>
+                                    <button type="button" class="btn btn-primary btn-sm" id="btnOpenUpdateModal" onclick="openUpdateModal()">
+                                        {% include 'icons/download.svg' %}
+                                        <span>Update Now</span>
+                                    </button>
+                                </div>
+                                {% if update_release_notes %}
+                                <div class="update-release-notes" id="updateReleaseNotes">{{ update_release_notes }}</div>
+                                {% else %}
+                                <div class="update-release-notes" id="updateReleaseNotes" style="display: none;"></div>
+                                {% endif %}
+                            </div>
+                        </div>
+
+                        <div id="updateProgressContainer" class="update-progress-container" style="display: none;">
+                            <div style="display: flex; justify-content: space-between; align-items: center;">
+                                <div style="display: flex; align-items: center; gap: 0.6rem;">
+                                    <span class="btn-spinner" aria-hidden="true"></span>
+                                    <span style="font-weight: 700; font-size: 0.88rem; color: var(--text-primary);" id="updateCurrentStepText">Updating panel...</span>
+                                </div>
+                                <span style="font-family: var(--font-mono); font-weight: 700; font-size: 0.84rem; color: var(--text-primary);" id="updatePercentText">0%</span>
+                            </div>
+                            <div class="update-progress-bar-wrap">
+                                <div class="update-progress-bar-fill" id="updateProgressBarFill"></div>
+                            </div>
+                            <div class="update-log-terminal" id="updateLogTerminal">Connecting to update worker...</div>
+                        </div>
+                    </div>
+
+                    <div class="settings-row">
+                        <div class="settings-row-info">
+                            <div class="settings-row-label">
+                                {% include 'icons/users.svg' %}
+                                <span class="settings-row-title">Users Database</span>
+                            </div>
+                            <div class="settings-row-desc">Export or restore VPN accounts and quotas.</div>
+                        </div>
                         <div class="settings-row-actions">
-                            <a href="{{ url_for('backup_users') }}" class="btn btn-secondary" title="Download Users Database Backup">
+                            <a href="{{ url_for('backup_users') }}" class="btn btn-secondary btn-sm" title="Download Users Database Backup">
                                 {% include 'icons/download.svg' %}
                                 Backup Users
                             </a>
-                            <button type="button" class="btn btn-primary" onclick="openRestoreModal()" title="Restore Users from Database Backup">
+                            <button type="button" class="btn btn-primary btn-sm" onclick="openRestoreModal()" title="Restore Users from Database Backup">
                                 {% include 'icons/upload.svg' %}
                                 Restore Users
                             </button>
@@ -518,21 +406,18 @@
                         <div class="settings-row-info">
                             <div class="settings-row-label">
                                 {% include 'icons/database.svg' %}
-                                <span class="settings-row-title">Full Panel Database</span>
-                                <span class="settings-badge-yellow">Full Snapshot</span>
+                                <span class="settings-row-title">Full Snapshot</span>
                             </div>
-                            <div class="settings-row-desc">
-                                Download full <code class="settings-code">panel.db</code> snapshot.
-                            </div>
+                            <div class="settings-row-desc">Download complete <code class="settings-code">panel.db</code> database.</div>
                         </div>
-
                         <div class="settings-row-action">
-                            <a href="{{ url_for('backup_full') }}" class="btn btn-secondary" title="Download Full Database Snapshot">
+                            <a href="{{ url_for('backup_full') }}" class="btn btn-secondary btn-sm" title="Download Full Database Snapshot">
                                 {% include 'icons/download.svg' %}
                                 Full DB Backup
                             </a>
                         </div>
                     </div>
+
                 </div>
             </div>
         </main>
@@ -611,6 +496,31 @@
                 <div class="modal-footer">
                     <button type="button" class="btn btn-secondary" onclick="closePathModal()">Cancel</button>
                     <button type="submit" class="btn btn-primary" id="btnPathSubmit">Update Path</button>
+                </div>
+            </form>
+        </div>
+    </div>
+
+    <div id="subPathModal" class="modal">
+        <div class="modal-content" style="max-width: 440px;">
+            <div class="modal-header">
+                <h3>Change Portal Path</h3>
+                <button class="btn-close" onclick="closeSubPathModal()">&times;</button>
+            </div>
+            <form id="changeSubPathForm" novalidate onsubmit="submitSubPathChange(event)">
+                <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+                <div class="modal-body">
+                    <div class="form-group">
+                        <label>Portal Path</label>
+                        <input type="text" id="new_sub_path" name="new_sub_path" value="{{ sub_path }}" placeholder="e.g. sub or portal" autocomplete="off" autofocus>
+                    </div>
+                    <div style="background: rgba(0, 212, 255, 0.08); border: 1px solid rgba(0, 212, 255, 0.25); border-radius: 8px; padding: 10px 12px; font-size: 0.8rem; color: var(--accent-cyan); margin-top: 8px;">
+                        Default is <code>sub</code>. Nginx will be updated automatically and old portal links will stop working.
+                    </div>
+                </div>
+                <div class="modal-footer">
+                    <button type="button" class="btn btn-secondary" onclick="closeSubPathModal()">Cancel</button>
+                    <button type="submit" class="btn btn-primary" id="btnSubPathSubmit">Update Path</button>
                 </div>
             </form>
         </div>
@@ -829,6 +739,7 @@
 
         const BASE_PATH = "{{ request.script_root }}";
         const CSRF_TOKEN = "{{ csrf_token }}";
+        let currentSubPath = "{{ sub_path }}";
 
         async function installProxyEngine() {
             const btn = document.getElementById('btnInstallProxyEngine');
@@ -1123,15 +1034,83 @@
         }
 
         function updateSubPortalUI(isEnabled) {
-            const title = document.getElementById('subPortalStatusTitle');
-            const sub = document.getElementById('subPortalStatusSub');
             const pill = document.getElementById('subPortalStatusPill');
-
-            if (title) title.innerText = isEnabled ? 'Portal Active' : 'Portal Disabled';
-            if (sub) sub.innerText = isEnabled ? 'Users can sign in at the portal URL.' : 'Access to /sub is blocked.';
             if (pill) {
                 pill.className = 'status-pill ' + (isEnabled ? 'status-active' : 'status-disabled');
                 pill.innerHTML = `<span class="status-dot"></span><span id="subPortalStatusPillText">${isEnabled ? 'Active' : 'Disabled'}</span>`;
+            }
+        }
+
+        function openSubPathModal() {
+            document.getElementById('changeSubPathForm').reset();
+            document.getElementById('new_sub_path').value = currentSubPath || 'sub';
+            clearAllErrors('#changeSubPathForm');
+            document.getElementById('subPathModal').style.display = 'flex';
+            document.body.classList.add('modal-open');
+            setTimeout(() => {
+                document.getElementById('new_sub_path').focus();
+                document.getElementById('new_sub_path').select();
+            }, 50);
+        }
+
+        function closeSubPathModal() {
+            document.getElementById('subPathModal').style.display = 'none';
+            document.body.classList.remove('modal-open');
+            clearAllErrors('#changeSubPathForm');
+        }
+
+        async function submitSubPathChange(e) {
+            e.preventDefault();
+            const pathInput = document.getElementById('new_sub_path');
+            clearFieldError(pathInput);
+
+            const RESERVED_SYSTEM_PATHS = ['login', 'logout', 'settings', 'user', 'users', 'admin', 'api', 'api-docs', 'proxies', 'proxy', 'backup', 'restore', 'static', 'subscription', 'health'];
+            const currentPanelPath = "{{ panel_path }}".toLowerCase();
+            const rawVal = (pathInput.value || '').trim().replace(/^\/+|\/+$/g, '');
+            const cleanVal = rawVal.toLowerCase();
+
+            if (!rawVal || !/^[a-zA-Z0-9_-]{1,64}$/.test(rawVal)) {
+                showFieldError(pathInput, 'Use 1-64 letters, numbers, "-" or "_".');
+                return;
+            }
+            if (RESERVED_SYSTEM_PATHS.includes(cleanVal)) {
+                showFieldError(pathInput, `Path "/${rawVal}" is a reserved system path.`);
+                return;
+            }
+            if (currentPanelPath && cleanVal === currentPanelPath) {
+                showFieldError(pathInput, 'Portal path cannot match the Panel Secret Path.');
+                return;
+            }
+
+            const btn = document.getElementById('btnSubPathSubmit');
+            setLoading(btn, true);
+
+            const formData = new FormData(document.getElementById('changeSubPathForm'));
+            try {
+                const response = await fetch(`${BASE_PATH}/settings/update-sub-path`, {
+                    method: 'POST',
+                    headers: {
+                        'X-Requested-With': 'XMLHttpRequest',
+                        'X-CSRFToken': CSRF_TOKEN
+                    },
+                    body: formData
+                });
+                const res = await response.json();
+                if (res.success) {
+                    currentSubPath = res.sub_path;
+                    const badge = document.getElementById('subPathBadge');
+                    const urlText = document.getElementById('subPortalUrlText');
+                    if (badge) badge.textContent = `/${res.sub_path}`;
+                    if (urlText) urlText.textContent = res.sub_portal_url;
+                    closeSubPathModal();
+                    showToast(res.message || 'Portal path updated!', 'success', 3500);
+                } else {
+                    showToast(res.error || 'Failed to update portal path', 'error');
+                }
+            } catch (err) {
+                showToast('Connection error occurred while updating portal path.', 'error');
+            } finally {
+                setLoading(btn, false);
             }
         }
 
@@ -1211,6 +1190,7 @@
         window.onclick = function(event) {
             if (event.target == document.getElementById('credentialsModal')) closeCredentialsModal();
             if (event.target == document.getElementById('pathModal')) closePathModal();
+            if (event.target == document.getElementById('subPathModal')) closeSubPathModal();
             if (event.target == document.getElementById('sessionTimeoutModal')) closeSessionTimeoutModal();
             if (event.target == document.getElementById('confirmVpnModal')) cancelVpnToggle();
             if (event.target == document.getElementById('restoreModal')) closeRestoreModal();
@@ -1860,7 +1840,7 @@
                         pillDot.style.boxShadow = 'none';
                     }
                     const pillText = document.getElementById('updateStatusPillText');
-                    if (pillText) pillText.textContent = 'Update Ready';
+                    if (pillText) pillText.textContent = `v${data.latest_version} ready`;
 
                     const availSec = document.getElementById('updateAvailableSection');
                     if (availSec) availSec.style.display = 'block';
@@ -2105,22 +2085,14 @@
 
         function updateAutoDeleteStatusUI(enabled, days) {
             const toggle = document.getElementById('autoDeleteInactiveToggle');
-            const title = document.getElementById('autoDeleteStatusTitle');
-            const sub = document.getElementById('autoDeleteStatusSub');
             const pill = document.getElementById('autoDeleteStatusPill');
             const pillText = document.getElementById('autoDeleteStatusPillText');
-            const dayLabel = days === 1 ? 'Day' : 'Days';
-            const dayLower = days === 1 ? 'day' : 'days';
 
             if (toggle) toggle.checked = !!enabled;
-            if (title) title.textContent = enabled ? `Auto-Delete Active (${days} ${dayLabel})` : 'Auto-Delete Disabled';
-            if (sub) sub.textContent = enabled
-                ? `Inactive accounts will be permanently removed ${days} ${dayLower} after becoming inactive.`
-                : 'Inactive, expired, and depleted accounts are kept until removed manually.';
             if (pill) {
                 pill.className = 'status-pill ' + (enabled ? 'status-active' : 'status-disabled');
             }
-            if (pillText) pillText.textContent = enabled ? 'Active' : 'Disabled';
+            if (pillText) pillText.textContent = enabled ? `${days}d` : 'Off';
         }
 
         async function submitAutoDeleteSetting(enabled, days, btn) {

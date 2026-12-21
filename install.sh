@@ -2,7 +2,7 @@
 set -e
 
 REPO_URL="https://github.com/mehranpng/IKE-UI.git"
-APP_VERSION="1.11.4"
+APP_VERSION="1.11.5"
 INSTALL_DIR="/opt/ike-ui"
 PANEL_DIR="${INSTALL_DIR}/panel"
 DB_DIR="/etc/strongswan-panel"
@@ -28,13 +28,16 @@ is_reserved_path() {
     local p
     p=$(echo "$1" | sed -e 's|^/*||' -e 's|/*$||' | tr '[:upper:]' '[:lower:]')
     case "$p" in
-        login|logout|settings|user|admin|api|backup|restore|static|sub|subscription)
+        login|logout|settings|user|users|admin|api|api-docs|proxies|proxy|backup|restore|static|sub|subscription|health)
             return 0
             ;;
-        *)
-            return 1
-            ;;
     esac
+    local cur_sub
+    cur_sub=$(get_current_sub_path 2>/dev/null | tr '[:upper:]' '[:lower:]' || echo "sub")
+    if [ -n "$cur_sub" ] && [ "$p" = "$cur_sub" ]; then
+        return 0
+    fi
+    return 1
 }
 
 generate_rand_user() {
@@ -119,6 +122,15 @@ get_current_path() {
         path=$(sqlite3 "${DB_PATH}" "SELECT value FROM system_config WHERE key='panel_path';" 2>/dev/null || true)
     fi
     echo "$path"
+}
+
+get_current_sub_path() {
+    local sp=""
+    if [ -f "${DB_PATH}" ]; then
+        sp=$(sqlite3 "${DB_PATH}" "SELECT value FROM system_config WHERE key='sub_path';" 2>/dev/null || true)
+    fi
+    sp=$(echo "$sp" | sed -e 's|^/*||' -e 's|/*$||' | tr -cd 'a-zA-Z0-9_-')
+    echo "${sp:-sub}"
 }
 
 detect_vpn_backend() {
@@ -373,8 +385,11 @@ generate_nginx_config() {
     local domain="$1"
     local port="${2:-443}"
     local path="$3"
+    local sub_path="${4:-$(get_current_sub_path)}"
 
     path=$(echo "$path" | sed -e 's|^/*||' -e 's|/*$||')
+    sub_path=$(echo "$sub_path" | sed -e 's|^/*||' -e 's|/*$||' | tr -cd 'a-zA-Z0-9_-')
+    sub_path="${sub_path:-sub}"
 
     local redirect_port=""
     if [ "$port" != "443" ]; then
@@ -411,7 +426,7 @@ NGINX_EOF
         return 301 /${path}/;
     }
 
-    location ^~ /${path}/sub {
+    location ^~ /${path}/${sub_path} {
         return 404;
     }
 
@@ -433,7 +448,7 @@ NGINX_EOF
         chunked_transfer_encoding off;
     }
 
-    location /sub {
+    location /${sub_path} {
         proxy_pass http://127.0.0.1:8000;
         proxy_set_header Host \$host;
         proxy_set_header X-Real-IP \$remote_addr;

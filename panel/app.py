@@ -89,7 +89,7 @@ def get_persistent_secret_key():
 
 get_secret_key = get_persistent_secret_key
 
-APP_VERSION = "1.11.4"
+APP_VERSION = "1.11.5"
 
 SUB_SESSION_LIFETIME = 3 * 24 * 3600
 
@@ -176,7 +176,8 @@ def verify_admin_csrf():
 @app.errorhandler(RateLimitExceeded)
 def ratelimit_handler(e):
     is_ajax = request.headers.get("X-Requested-With") == "XMLHttpRequest" or request.is_json or request.accept_mimetypes.best == "application/json"
-    is_sub = request.path.startswith("/sub")
+    sp = f"/{get_sub_path()}"
+    is_sub = (request.path == sp or request.path.startswith(sp + "/"))
     msg = "Too many requests. Please slow down and try again later."
     if is_ajax:
         return jsonify({"success": False, "error": msg}), 429
@@ -201,7 +202,8 @@ def sync_session_lifetime():
 
 @app.before_request
 def enforce_sub_portal_isolation():
-    if request.path.startswith("/sub"):
+    sp = f"/{get_sub_path()}"
+    if request.path == sp or request.path.startswith(sp + "/"):
         prefix = (request.script_root or request.headers.get("X-Forwarded-Prefix", "")).strip("/")
         if prefix:
             abort(404)
@@ -252,6 +254,7 @@ def inject_globals():
         latest_version=latest_ver,
         base_path=request.script_root,
         panel_path=get_system_config("panel_path", ""),
+        sub_path=get_sub_path(),
         session_timeout=session_timeout,
         session_timeout_formatted=format_duration_minutes(session_timeout)
     )
@@ -511,6 +514,12 @@ def get_public_base_url():
     port = get_panel_port()
     port_suffix = f":{port}" if str(port) not in ("", "443", "80") else ""
     return f"https://{domain}{port_suffix}"
+
+def get_sub_path():
+    raw = get_system_config("sub_path", "sub") or "sub"
+    clean = re.sub(r'^/+|/+$', '', str(raw).strip())
+    clean = re.sub(r'[^a-zA-Z0-9_-]', '', clean)
+    return clean or "sub"
 
 def get_panel_base_url():
     panel_path = get_system_config("panel_path", "")
@@ -2831,17 +2840,19 @@ def sub_login_required(f):
 
         if not sub_logged or not sub_id or not sub_user or not sub_auth_hash:
             clear_sub_session()
+            sp = get_sub_path()
             if is_ajax:
-                return jsonify({"success": False, "error": "Unauthorized or session expired", "redirect": url_for("sub_portal")}), 401
-            return redirect(url_for("sub_portal"))
+                return jsonify({"success": False, "error": "Unauthorized or session expired", "redirect": url_for("sub_portal", portal_slug=sp)}), 401
+            return redirect(url_for("sub_portal", portal_slug=sp))
 
         now = int(time.time())
         if sub_login_time and (now - int(sub_login_time)) > SUB_SESSION_LIFETIME:
             clear_sub_session()
+            sp = get_sub_path()
             if is_ajax:
-                return jsonify({"success": False, "error": "Your session has expired (3-day limit). Please sign in again.", "redirect": url_for("sub_portal", u=sub_user)}), 401
+                return jsonify({"success": False, "error": "Your session has expired (3-day limit). Please sign in again.", "redirect": url_for("sub_portal", portal_slug=sp, u=sub_user)}), 401
             flash("Your session has expired (3-day limit). Please sign in again.", "warning")
-            return redirect(url_for("sub_portal", u=sub_user))
+            return redirect(url_for("sub_portal", portal_slug=sp, u=sub_user))
 
         try:
             conn = get_db()
@@ -2853,15 +2864,17 @@ def sub_login_required(f):
             expected_hash = hashlib.sha256(str(user_db["password"]).encode("utf-8")).hexdigest() if user_db else ""
             if not user_db or user_db["username"] != sub_user or not hmac.compare_digest(expected_hash, sub_auth_hash):
                 clear_sub_session()
+                sp = get_sub_path()
                 if is_ajax:
-                    return jsonify({"success": False, "error": "Account credentials were changed. Please log in again.", "redirect": url_for("sub_portal", u=sub_user)}), 401
-                flash("Account credentials were changed. Please log in again.", "warning")
-                return redirect(url_for("sub_portal", u=sub_user))
+                    return jsonify({"success": False, "error": "Account credentials were changed. Please log in again.", "redirect": url_for("sub_portal", portal_slug=sp, u=sub_user)}), 401
+                flash("Account credentials were changed. Please sign in again.", "warning")
+                return redirect(url_for("sub_portal", portal_slug=sp, u=sub_user))
         except Exception:
             clear_sub_session()
+            sp = get_sub_path()
             if is_ajax:
-                return jsonify({"success": False, "error": "Session validation error", "redirect": url_for("sub_portal")}), 401
-            return redirect(url_for("sub_portal"))
+                return jsonify({"success": False, "error": "Session validation error", "redirect": url_for("sub_portal", portal_slug=sp)}), 401
+            return redirect(url_for("sub_portal", portal_slug=sp))
 
         return f(*args, **kwargs)
     return decorated_function
@@ -3173,7 +3186,7 @@ def format_user_payload(u, online, proxies_map=None):
         "has_proxy": has_proxy,
         "proxy_enabled": proxy_enabled,
         "proxy_country": proxy_country,
-        "portal_url": f"{get_public_base_url()}/sub?u={quote(str(uname))}",
+        "portal_url": f"{get_public_base_url()}/{get_sub_path()}?u={quote(str(uname))}",
         "live_net": live_net
     }
 
@@ -3196,9 +3209,11 @@ def get_user_info_api(user_id):
     except Exception as e:
         return jsonify({"success": False, "error": str(e)}), 500
 
-@app.route("/sub", methods=["GET"])
+@app.route("/<portal_slug>", methods=["GET"])
 @limiter.limit("1/second; 60/minute")
-def sub_portal():
+def sub_portal(portal_slug):
+    if portal_slug != get_sub_path():
+        abort(404)
     if get_system_config("sub_portal_enabled", "1") != "1":
         abort(404)
 
@@ -3254,9 +3269,11 @@ def sub_portal():
         server_domain=get_system_config("server_domain", SERVER_DOMAIN)
     )
 
-@app.route("/sub/login", methods=["POST"])
+@app.route("/<portal_slug>/login", methods=["POST"])
 @limiter.limit("1/second; 20/minute")
-def sub_login():
+def sub_login(portal_slug):
+    if portal_slug != get_sub_path():
+        abort(404)
     if get_system_config("sub_portal_enabled", "1") != "1":
         abort(404)
 
@@ -3269,7 +3286,7 @@ def sub_login():
         if is_ajax:
             return jsonify({"success": False, "error": msg}), 400
         flash(msg, "danger")
-        return redirect(url_for("sub_portal", u=username))
+        return redirect(url_for("sub_portal", portal_slug=portal_slug, u=username))
 
     try:
         conn = get_db()
@@ -3287,37 +3304,41 @@ def sub_login():
             session["sub_login_time"] = int(time.time())
 
             if is_ajax:
-                return jsonify({"success": True, "redirect": url_for("sub_portal")})
-            return redirect(url_for("sub_portal"))
+                return jsonify({"success": True, "redirect": url_for("sub_portal", portal_slug=portal_slug)})
+            return redirect(url_for("sub_portal", portal_slug=portal_slug))
         else:
             msg = "Invalid username or password!"
             if is_ajax:
                 return jsonify({"success": False, "error": msg}), 401
             flash(msg, "danger")
-            return redirect(url_for("sub_portal", u=username))
+            return redirect(url_for("sub_portal", portal_slug=portal_slug, u=username))
     except Exception as e:
         msg = f"Login error: {e}"
         if is_ajax:
             return jsonify({"success": False, "error": msg}), 500
         flash(msg, "danger")
-        return redirect(url_for("sub_portal", u=username))
+        return redirect(url_for("sub_portal", portal_slug=portal_slug, u=username))
 
-@app.route("/sub/logout", methods=["GET", "POST"])
+@app.route("/<portal_slug>/logout", methods=["GET", "POST"])
 @limiter.limit("1/second")
-def sub_logout():
+def sub_logout(portal_slug):
+    if portal_slug != get_sub_path():
+        abort(404)
     if get_system_config("sub_portal_enabled", "1") != "1":
         abort(404)
 
     username = session.get("sub_username", "")
     clear_sub_session()
     if username:
-        return redirect(url_for("sub_portal", u=username))
-    return redirect(url_for("sub_portal"))
+        return redirect(url_for("sub_portal", portal_slug=portal_slug, u=username))
+    return redirect(url_for("sub_portal", portal_slug=portal_slug))
 
-@app.route("/sub/change-password", methods=["POST"])
+@app.route("/<portal_slug>/change-password", methods=["POST"])
 @sub_login_required
 @limiter.limit("1/second; 10/minute")
-def sub_change_password():
+def sub_change_password(portal_slug):
+    if portal_slug != get_sub_path():
+        abort(404)
     if get_system_config("sub_portal_enabled", "1") != "1":
         abort(404)
 
@@ -3328,7 +3349,7 @@ def sub_change_password():
         if is_ajax:
             return jsonify({"success": False, "error": msg}), 403
         flash(msg, "danger")
-        return redirect(url_for("sub_portal"))
+        return redirect(url_for("sub_portal", portal_slug=portal_slug))
     sub_id = session.get("sub_user_id")
     sub_user = session.get("sub_username")
 
@@ -3340,35 +3361,35 @@ def sub_change_password():
         if is_ajax:
             return jsonify({"success": False, "error": msg}), 400
         flash(msg, "danger")
-        return redirect(url_for("sub_portal"))
+        return redirect(url_for("sub_portal", portal_slug=portal_slug))
 
     if new_pass != confirm_pass:
         msg = "New passwords do not match!"
         if is_ajax:
             return jsonify({"success": False, "error": msg}), 400
         flash(msg, "danger")
-        return redirect(url_for("sub_portal"))
+        return redirect(url_for("sub_portal", portal_slug=portal_slug))
 
     if len(new_pass) < 6:
         msg = "Password must be at least 6 characters!"
         if is_ajax:
             return jsonify({"success": False, "error": msg}), 400
         flash(msg, "danger")
-        return redirect(url_for("sub_portal"))
+        return redirect(url_for("sub_portal", portal_slug=portal_slug))
 
     if len(new_pass) > 24:
         msg = "Password length cannot exceed 24 characters!"
         if is_ajax:
             return jsonify({"success": False, "error": msg}), 400
         flash(msg, "danger")
-        return redirect(url_for("sub_portal"))
+        return redirect(url_for("sub_portal", portal_slug=portal_slug))
 
     if any(c in new_pass for c in ('\r', '\n', '\0', '<', '>', '"', "'", '`', '$', '\\')):
         msg = "Password contains invalid characters!"
         if is_ajax:
             return jsonify({"success": False, "error": msg}), 400
         flash(msg, "danger")
-        return redirect(url_for("sub_portal"))
+        return redirect(url_for("sub_portal", portal_slug=portal_slug))
 
     try:
         conn = get_db()
@@ -3382,7 +3403,7 @@ def sub_change_password():
         clear_sub_session()
 
         msg = "Password changed successfully! Please sign in with your new password."
-        redirect_target = url_for("sub_portal", u=sub_user)
+        redirect_target = url_for("sub_portal", portal_slug=portal_slug, u=sub_user)
 
         if is_ajax:
             return jsonify({
@@ -3397,7 +3418,7 @@ def sub_change_password():
         if is_ajax:
             return jsonify({"success": False, "error": msg}), 500
         flash(msg, "danger")
-        return redirect(url_for("sub_portal"))
+        return redirect(url_for("sub_portal", portal_slug=portal_slug))
 
 @app.route("/")
 @login_required
@@ -3825,7 +3846,7 @@ def add_user():
                 "username": username,
                 "password": password,
                 "server": get_server_domain(),
-                "portal_url": f"{get_public_base_url()}/sub?u={quote(str(username))}",
+                "portal_url": f"{get_public_base_url()}/{get_sub_path()}?u={quote(str(username))}",
                 "max_traffic": traffic_display,
                 "max_traffic_gb": max_traffic_gb,
                 "expire": expire_display,
@@ -3996,7 +4017,7 @@ def edit_user(user_id):
             "username": user["username"],
             "password": new_password,
             "server": get_server_domain(),
-            "portal_url": f"{get_public_base_url()}/sub?u={quote(str(user['username']))}",
+            "portal_url": f"{get_public_base_url()}/{get_sub_path()}?u={quote(str(user['username']))}",
             "max_traffic": traffic_display,
             "max_traffic_gb": max_traffic_gb,
             "expire": expire_display,
@@ -4292,7 +4313,7 @@ def api_user_payload(user, include_password=False):
     online = get_online_users()
     proxies_map = get_proxies_map()
     payload = format_user_payload(dict(user), online, proxies_map)
-    payload["portal_url"] = f"{get_public_base_url()}/sub?u={quote(str(user['username']))}"
+    payload["portal_url"] = f"{get_public_base_url()}/{get_sub_path()}?u={quote(str(user['username']))}"
     if not include_password:
         payload.pop("password", None)
     else:
@@ -4802,10 +4823,12 @@ def api_docs_markdown():
     path = os.path.join(BASE_DIR, "api_documentation.md")
     return send_file(path, mimetype="text/markdown", as_attachment=True, download_name="ike-ui-api.md")
 
-RESERVED_PANEL_PATHS = {
-    "login", "logout", "settings", "user", "admin",
-    "api", "backup", "restore", "static", "sub", "subscription"
+RESERVED_SYSTEM_PATHS = {
+    "login", "logout", "settings", "user", "users", "admin",
+    "api", "api-docs", "proxies", "proxy", "backup", "restore",
+    "static", "subscription", "health"
 }
+RESERVED_PANEL_PATHS = RESERVED_SYSTEM_PATHS | {"sub"}
 
 def _nginx_supports_http2_directive():
     try:
@@ -4819,31 +4842,22 @@ def _nginx_supports_http2_directive():
         pass
     return False
 
-def update_nginx_panel_path(new_path):
-    try:
-        conf_path = "/etc/nginx/sites-available/ike-ui"
-        if not os.path.exists(os.path.dirname(conf_path)) and os.path.exists("/etc/nginx/sites-enabled"):
-            conf_path = "/etc/nginx/sites-enabled/ike-ui"
+def _write_nginx_config(clean_panel_path, clean_sub_path):
+    conf_path = "/etc/nginx/sites-available/ike-ui"
+    if not os.path.exists(os.path.dirname(conf_path)) and os.path.exists("/etc/nginx/sites-enabled"):
+        conf_path = "/etc/nginx/sites-enabled/ike-ui"
 
-        domain = get_server_domain()
-        port = get_panel_port()
+    domain = get_server_domain()
+    port = get_panel_port()
+    clean_sub_path = clean_sub_path or "sub"
 
-        clean_path = re.sub(r'^/+|/+$', '', str(new_path or "").strip())
-        if clean_path.lower() in ("/", "root"):
-            clean_path = ""
-        else:
-            clean_path = re.sub(r'[^a-zA-Z0-9_-]', '', clean_path)
+    redirect_port = f":{port}" if str(port) != "443" else ""
+    if _nginx_supports_http2_directive():
+        listen_ssl_block = f"    listen {port} ssl;\n    http2 on;"
+    else:
+        listen_ssl_block = f"    listen {port} ssl http2;"
 
-        if clean_path and clean_path.lower() in RESERVED_PANEL_PATHS:
-            return False, f"Path '/{clean_path}' is a reserved system path and cannot be used."
-
-        redirect_port = f":{port}" if str(port) != "443" else ""
-        if _nginx_supports_http2_directive():
-            listen_ssl_block = f"    listen {port} ssl;\n    http2 on;"
-        else:
-            listen_ssl_block = f"    listen {port} ssl http2;"
-
-        nginx_conf = f"""server {{
+    nginx_conf = f"""server {{
     listen 80;
     server_name {domain};
     return 301 https://$host{redirect_port}$request_uri;
@@ -4861,24 +4875,24 @@ server {{
     ssl_protocols TLSv1.2 TLSv1.3;
     ssl_ciphers HIGH:!aNULL:!MD5;
 """
-        if clean_path:
-            nginx_conf += f"""
-    location = /{clean_path} {{
-        return 301 /{clean_path}/;
+    if clean_panel_path:
+        nginx_conf += f"""
+    location = /{clean_panel_path} {{
+        return 301 /{clean_panel_path}/;
     }}
 
-    location ^~ /{clean_path}/sub {{
+    location ^~ /{clean_panel_path}/{clean_sub_path} {{
         return 404;
     }}
 
-    location /{clean_path}/ {{
+    location /{clean_panel_path}/ {{
         proxy_pass http://127.0.0.1:8000/;
         proxy_set_header Host $host;
         proxy_set_header X-Real-IP $remote_addr;
         proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
         proxy_set_header X-Forwarded-Proto $scheme;
         proxy_set_header X-Forwarded-Port $server_port;
-        proxy_set_header X-Forwarded-Prefix /{clean_path};
+        proxy_set_header X-Forwarded-Prefix /{clean_panel_path};
         proxy_set_header CF-Connecting-IP "";
 
         proxy_buffering off;
@@ -4889,7 +4903,7 @@ server {{
         chunked_transfer_encoding off;
     }}
 
-    location /sub {{
+    location /{clean_sub_path} {{
         proxy_pass http://127.0.0.1:8000;
         proxy_set_header Host $host;
         proxy_set_header X-Real-IP $remote_addr;
@@ -4923,8 +4937,8 @@ server {{
     }}
 }}
 """
-        else:
-            nginx_conf += f"""
+    else:
+        nginx_conf += f"""
     location / {{
         proxy_pass http://127.0.0.1:8000;
         proxy_set_header Host $host;
@@ -4944,26 +4958,69 @@ server {{
     }}
 }}
 """
-        if os.path.exists(os.path.dirname(conf_path)):
-            backup_path = f"{conf_path}.bak"
-            try:
-                if os.path.exists(conf_path):
-                    shutil.copy2(conf_path, backup_path)
-                with open(conf_path, "w") as f:
-                    f.write(nginx_conf)
-                res = subprocess.run(["nginx", "-t"], capture_output=True, text=True)
-                if res.returncode != 0:
-                    if os.path.exists(backup_path):
-                        shutil.copy2(backup_path, conf_path)
-                    return False, f"Nginx test failed: {res.stderr}"
-                subprocess.run(["systemctl", "reload", "nginx"], check=False)
-            except Exception as ex:
+    if os.path.exists(os.path.dirname(conf_path)):
+        backup_path = f"{conf_path}.bak"
+        try:
+            if os.path.exists(conf_path):
+                shutil.copy2(conf_path, backup_path)
+            with open(conf_path, "w") as f:
+                f.write(nginx_conf)
+            res = subprocess.run(["nginx", "-t"], capture_output=True, text=True)
+            if res.returncode != 0:
                 if os.path.exists(backup_path):
                     shutil.copy2(backup_path, conf_path)
-                return False, str(ex)
+                return False, f"Nginx test failed: {res.stderr}"
+            subprocess.run(["systemctl", "reload", "nginx"], check=False)
+        except Exception as ex:
+            if os.path.exists(backup_path):
+                shutil.copy2(backup_path, conf_path)
+            return False, str(ex)
+    return True, None
+
+def update_nginx_panel_path(new_path):
+    try:
+        clean_path = re.sub(r'^/+|/+$', '', str(new_path or "").strip())
+        if clean_path.lower() in ("/", "root"):
+            clean_path = ""
+        else:
+            clean_path = re.sub(r'[^a-zA-Z0-9_-]', '', clean_path)
+
+        cur_sub = get_sub_path()
+        if clean_path and clean_path.lower() in RESERVED_PANEL_PATHS:
+            return False, f"Path '/{clean_path}' is a reserved system path and cannot be used."
+        if clean_path and clean_path.lower() == cur_sub.lower():
+            return False, f"Path '/{clean_path}' is currently used by the User Account Portal."
+
+        ok, err = _write_nginx_config(clean_path, cur_sub)
+        if not ok:
+            return False, err
 
         set_system_config("panel_path", clean_path)
         return True, clean_path
+    except Exception as e:
+        return False, str(e)
+
+def update_nginx_sub_path(new_sub_path):
+    try:
+        raw = str(new_sub_path or "").strip()
+        raw = re.sub(r'^/+|/+$', '', raw)
+        clean_sub = re.sub(r'[^a-zA-Z0-9_-]', '', raw)
+        if not clean_sub or clean_sub != raw or len(clean_sub) > 64:
+            return False, "Portal path cannot be empty and must be 1-64 alphanumeric, '-' or '_' characters."
+
+        if clean_sub.lower() in RESERVED_SYSTEM_PATHS:
+            return False, f"Path '/{clean_sub}' is a reserved system path and cannot be used."
+
+        cur_panel_path = get_system_config("panel_path", "")
+        if cur_panel_path and clean_sub.lower() == cur_panel_path.lower():
+            return False, "Portal path cannot be the same as the Panel Secret Path."
+
+        ok, err = _write_nginx_config(cur_panel_path, clean_sub)
+        if not ok:
+            return False, err
+
+        set_system_config("sub_path", clean_sub)
+        return True, clean_sub
     except Exception as e:
         return False, str(e)
 
@@ -4976,8 +5033,9 @@ def settings():
     vpn_status = (get_system_config("vpn_enabled", "1") == "1")
     sub_portal_status = (get_system_config("sub_portal_enabled", "1") == "1")
     cur_path = get_system_config("panel_path", "")
+    cur_sub_path = get_sub_path()
     server_domain = get_server_domain()
-    sub_portal_url = f"{get_public_base_url()}/sub"
+    sub_portal_url = f"{get_public_base_url()}/{cur_sub_path}"
     try:
         session_timeout = int(get_system_config("admin_session_timeout", "4320"))
         session_timeout = max(1, min(43200, session_timeout))
@@ -4998,6 +5056,7 @@ def settings():
         vpn_enabled=vpn_status,
         sub_portal_enabled=sub_portal_status,
         sub_portal_url=sub_portal_url,
+        sub_path=cur_sub_path,
         server_domain=server_domain,
         panel_path=cur_path,
         api_key_created=bool(api_key_hash),
@@ -5294,6 +5353,36 @@ def update_path():
     flash(msg, "success")
     return redirect(new_full_url)
 
+@app.route("/settings/update-sub-path", methods=["POST"])
+@login_required
+def update_sub_path():
+    is_ajax = request.headers.get("X-Requested-With") == "XMLHttpRequest" or request.is_json or request.accept_mimetypes.best == "application/json"
+    if request.is_json:
+        data = request.get_json(silent=True) or {}
+        new_sub_path = str(data.get("new_sub_path", "")).strip()
+    else:
+        new_sub_path = request.form.get("new_sub_path", "").strip()
+
+    ok, result = update_nginx_sub_path(new_sub_path)
+    if not ok:
+        if is_ajax:
+            return jsonify({"success": False, "error": result}), 400
+        flash(result, "danger")
+        return redirect(url_for("settings"))
+
+    clean_sub = result
+    new_portal_url = f"{get_public_base_url()}/{clean_sub}"
+    msg = f"Portal path updated to /{clean_sub}."
+    if is_ajax:
+        return jsonify({
+            "success": True,
+            "message": msg,
+            "sub_path": clean_sub,
+            "sub_portal_url": new_portal_url
+        })
+    flash(msg, "success")
+    return redirect(url_for("settings"))
+
 @app.route("/settings/toggle-vpn", methods=["POST"])
 @login_required
 def toggle_vpn_service():
@@ -5330,7 +5419,7 @@ def toggle_sub_portal():
     set_system_config("sub_portal_enabled", "1" if new_status else "0")
 
     status_text = "enabled" if new_status else "disabled"
-    msg = f"User Account Portal (/sub) is now {status_text}."
+    msg = f"User Account Portal (/{get_sub_path()}) is now {status_text}."
     if is_ajax:
         return jsonify({
             "success": True,

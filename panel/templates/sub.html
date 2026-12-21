@@ -407,7 +407,7 @@
                 {% endwith %}
             </div>
 
-            <form method="POST" action="{{ url_for('sub_login') }}" class="login-form" id="subLoginForm" novalidate onsubmit="return handleSubLoginSubmit(event)">
+            <form method="POST" action="{{ url_for('sub_login', portal_slug=sub_path) }}" class="login-form" id="subLoginForm" novalidate onsubmit="return handleSubLoginSubmit(event)">
                 <div class="form-group">
                     <label for="subUsername">Username</label>
                     <input type="text" id="subUsername" name="username" value="{{ prefilled_username or '' }}" placeholder="Enter your username" {% if not prefilled_username %}autofocus{% endif %} autocomplete="username">
@@ -490,7 +490,7 @@
             const formData = new FormData(form);
 
             try {
-                const response = await fetch("{{ url_for('sub_login') }}", {
+                const response = await fetch("{{ url_for('sub_login', portal_slug=sub_path) }}", {
                     method: 'POST',
                     headers: { 'X-Requested-With': 'XMLHttpRequest' },
                     body: formData
@@ -510,7 +510,7 @@
 
                 const res = await response.json().catch(() => null);
                 if (res && res.success) {
-                    window.location.href = res.redirect || "{{ url_for('sub_portal') }}";
+                    window.location.href = res.redirect || "{{ url_for('sub_portal', portal_slug=sub_path) }}";
                 } else if (res && res.error) {
                     alertBox.innerHTML = `<div class="alert alert-danger">${escapeHtml(res.error)}</div>`;
                 } else {
@@ -529,7 +529,7 @@
     <div class="sub-portal-layout">
         <header class="sub-navbar">
             <div class="sub-brand">
-                <a href="{{ url_for('sub_portal') }}" class="brand-logo" aria-label="IKE-UI">
+                <a href="{{ url_for('sub_portal', portal_slug=sub_path) }}" class="brand-logo" aria-label="IKE-UI">
                     <img src="{{ url_for('static', filename='logo/ike-ui.svg') }}" alt="IKE-UI">
                 </a>
                 <span class="brand-badge">Portal</span>
@@ -539,7 +539,7 @@
                 <button type="button" class="btn btn-outline btn-icon btn-refresh" id="btnSubRefresh" onclick="refreshSubPage()" title="Refresh Data" aria-label="Refresh Data">
                     {% include 'icons/refresh.svg' %}
                 </button>
-                <a href="{{ url_for('sub_logout') }}" class="btn btn-outline btn-icon" title="Sign Out" aria-label="Sign Out">
+                <a href="{{ url_for('sub_logout', portal_slug=sub_path) }}" class="btn btn-outline btn-icon" title="Sign Out" aria-label="Sign Out">
                     {% include 'icons/logout.svg' %}
                 </a>
             </div>
@@ -1204,7 +1204,7 @@
             const formData = new FormData(form);
 
             try {
-                const response = await fetch("{{ url_for('sub_change_password') }}", {
+                const response = await fetch("{{ url_for('sub_change_password', portal_slug=sub_path) }}", {
                     method: 'POST',
                     headers: { 'X-Requested-With': 'XMLHttpRequest' },
                     body: formData
@@ -1224,7 +1224,7 @@
 
                 const res = await response.json().catch(() => null);
                 if (res && res.success) {
-                    window.location.href = res.redirect || "{{ url_for('sub_portal') }}";
+                    window.location.href = res.redirect || "{{ url_for('sub_portal', portal_slug=sub_path) }}";
                 } else if (res && res.error) {
                     alertBox.innerHTML = `<div class="alert alert-danger">${escapeHtml(res.error)}</div>`;
                 } else {

@@ -64,7 +64,7 @@ Example response:
 ```json
 {
   "success": true,
-  "version": "1.11.4",
+  "version": "1.11.5",
   "stats": {
     "total_accounts": 11,
     "active_users": 11,
@@ -284,7 +284,7 @@ Example response:
   "success": true,
   "engine": {
     "installed": true,
-    "version": "1.11.4",
+    "version": "1.11.5",
     "path": "/usr/local/bin/sing-box"
   }
 }
@@ -399,7 +399,7 @@ Example response:
 {
   "success": true,
   "cached": false,
-  "current_version": "1.11.4",
+  "current_version": "1.11.5",
   "latest_version": "1.11.4",
   "current_commit": "4928a96",
   "latest_commit": "c3d2e1a",
@@ -427,7 +427,7 @@ Example response (HTTP 202 Accepted):
 {
   "success": true,
   "message": "Stable update process initiated in background.",
-  "current_version": "1.11.4",
+  "current_version": "1.11.5",
   "target_version": "1.11.4",
   "target_commit": "c3d2e1a"
 }
