@@ -1181,7 +1181,7 @@ Environment="SECRETS_PATH=${SECRETS_PATH}"
 Environment="SWANCTL_SECRETS_PATH=${SWANCTL_SECRETS_PATH}"
 Environment="SECRET_KEY_PATH=${SECRET_KEY_PATH}"
 Environment="HOME=${INSTALL_DIR}"
-ExecStart=${INSTALL_DIR}/venv/bin/gunicorn --workers 2 --threads 8 --worker-class gthread --worker-connections 1000 --timeout 30 --graceful-timeout 2 -b 127.0.0.1:8000 app:app
+ExecStart=${INSTALL_DIR}/venv/bin/gunicorn --workers 1 --threads 16 --worker-class gthread --worker-connections 1000 --timeout 30 --graceful-timeout 2 -b 127.0.0.1:8000 app:app
 Restart=always
 RestartSec=3
 TimeoutStopSec=5s
@@ -1509,7 +1509,7 @@ app.set_system_config('last_update_check', '0')
     fi
 
     if [ -f /etc/systemd/system/ike-ui.service ]; then
-        sed -i 's|gunicorn .* app:app|gunicorn --workers 2 --threads 8 --worker-class gthread --worker-connections 1000 --timeout 30 --graceful-timeout 2 -b 127.0.0.1:8000 app:app|g' /etc/systemd/system/ike-ui.service
+        sed -i 's|gunicorn .* app:app|gunicorn --workers 1 --threads 16 --worker-class gthread --worker-connections 1000 --timeout 30 --graceful-timeout 2 -b 127.0.0.1:8000 app:app|g' /etc/systemd/system/ike-ui.service
         if ! grep -q "Environment=\"HOME=" /etc/systemd/system/ike-ui.service; then
             sed -i '/SECRET_KEY_PATH=/a Environment="HOME=/opt/ike-ui"' /etc/systemd/system/ike-ui.service
         fi

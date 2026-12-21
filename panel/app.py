@@ -1021,6 +1021,7 @@ if command -v nginx >/dev/null 2>&1; then
 fi
 
 if [ -f /etc/systemd/system/ike-ui.service ]; then
+    sed -i 's|gunicorn .* app:app|gunicorn --workers 1 --threads 16 --worker-class gthread --worker-connections 1000 --timeout 30 --graceful-timeout 2 -b 127.0.0.1:8000 app:app|g' /etc/systemd/system/ike-ui.service
     if ! grep -q "SWANCTL_SECRETS_PATH=" /etc/systemd/system/ike-ui.service; then
         sed -i '/SECRETS_PATH=/a Environment="SWANCTL_SECRETS_PATH=/etc/swanctl/conf.d/secrets.conf"' /etc/systemd/system/ike-ui.service
     fi
