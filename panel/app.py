@@ -89,7 +89,7 @@ def get_persistent_secret_key():
 
 get_secret_key = get_persistent_secret_key
 
-APP_VERSION = "1.11.5"
+APP_VERSION = "1.11.6"
 
 SUB_SESSION_LIFETIME = 3 * 24 * 3600
 
@@ -120,6 +120,43 @@ def get_client_ip():
         if x_real_ip:
             return x_real_ip.strip().split(",")[0].strip()
     return get_remote_address()
+
+def _extract_login_username():
+    if not has_request_context():
+        return ""
+    try:
+        uname = request.form.get("username", "")
+        if not uname and request.is_json:
+            data = request.get_json(silent=True) or {}
+            if isinstance(data, dict):
+                uname = str(data.get("username", ""))
+        return str(uname or "").strip().lower()[:64]
+    except Exception:
+        return ""
+
+def get_sub_session_rate_limit_key():
+    if has_request_context() and session.get("sub_logged_in") and session.get("sub_user_id"):
+        return f"sub_user:{session.get('sub_user_id')}"
+    return f"sub_ip:{get_client_ip()}"
+
+def get_sub_login_rate_limit_key():
+    uname = _extract_login_username()
+    ip = get_client_ip()
+    return f"sub_login:{ip}:{uname}" if uname else f"sub_login:{ip}:anon"
+
+def get_admin_login_rate_limit_key():
+    uname = _extract_login_username()
+    ip = get_client_ip()
+    return f"admin_login:{ip}:{uname}" if uname else f"admin_login:{ip}:anon"
+
+def get_admin_login_ip_key():
+    return f"admin_login_ip:{get_client_ip()}"
+
+def get_sub_portal_ip_key():
+    return f"sub_portal_ip:{get_client_ip()}"
+
+def get_sub_login_ip_key():
+    return f"sub_login_ip:{get_client_ip()}"
 
 @app.after_request
 def set_security_headers(response):
@@ -2973,7 +3010,8 @@ def favicon():
     return send_file(os.path.join(BASE_DIR, "static", "logo", "favicon.ico"), mimetype="image/vnd.microsoft.icon")
 
 @app.route("/login", methods=["GET", "POST"])
-@limiter.limit("1/second; 20/minute")
+@limiter.limit("10/minute", key_func=get_admin_login_rate_limit_key, methods=["POST"])
+@limiter.limit("60/minute", key_func=get_admin_login_ip_key)
 def login():
     if session.get("logged_in") and session.get("admin_user"):
         admin_id = session.get("admin_id")
@@ -3210,7 +3248,8 @@ def get_user_info_api(user_id):
         return jsonify({"success": False, "error": str(e)}), 500
 
 @app.route("/<portal_slug>", methods=["GET"])
-@limiter.limit("1/second; 60/minute")
+@limiter.limit("60/minute", key_func=get_sub_session_rate_limit_key)
+@limiter.limit("180/minute", key_func=get_sub_portal_ip_key)
 def sub_portal(portal_slug):
     if portal_slug != get_sub_path():
         abort(404)
@@ -3270,7 +3309,8 @@ def sub_portal(portal_slug):
     )
 
 @app.route("/<portal_slug>/login", methods=["POST"])
-@limiter.limit("1/second; 20/minute")
+@limiter.limit("10/minute", key_func=get_sub_login_rate_limit_key)
+@limiter.limit("120/minute", key_func=get_sub_login_ip_key)
 def sub_login(portal_slug):
     if portal_slug != get_sub_path():
         abort(404)
@@ -3320,7 +3360,7 @@ def sub_login(portal_slug):
         return redirect(url_for("sub_portal", portal_slug=portal_slug, u=username))
 
 @app.route("/<portal_slug>/logout", methods=["GET", "POST"])
-@limiter.limit("1/second")
+@limiter.limit("30/minute", key_func=get_sub_session_rate_limit_key)
 def sub_logout(portal_slug):
     if portal_slug != get_sub_path():
         abort(404)
@@ -3335,7 +3375,7 @@ def sub_logout(portal_slug):
 
 @app.route("/<portal_slug>/change-password", methods=["POST"])
 @sub_login_required
-@limiter.limit("1/second; 10/minute")
+@limiter.limit("10/minute", key_func=get_sub_session_rate_limit_key)
 def sub_change_password(portal_slug):
     if portal_slug != get_sub_path():
         abort(404)
