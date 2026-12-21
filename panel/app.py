@@ -1020,17 +1020,30 @@ if command -v nginx >/dev/null 2>&1; then
     fi
 fi
 
-if [ -f /etc/systemd/system/ike-ui.service ]; then
-    sed -i 's|gunicorn .* app:app|gunicorn --workers 1 --threads 16 --worker-class gthread --worker-connections 1000 --timeout 30 --graceful-timeout 2 -b 127.0.0.1:8000 app:app|g' /etc/systemd/system/ike-ui.service
+"${{INSTALL_DIR}}/install.sh" --apply-firewall 2>/dev/null || true
+
+if [ -f /etc/swanctl/conf.d/ikev2-vpn.conf ] && [ -w /etc/swanctl/conf.d ] && grep -q "dns = 1.1.1.1, 8.8.8.8" /etc/swanctl/conf.d/ikev2-vpn.conf 2>/dev/null; then
+    sed -i 's|dns = 1\\.1\\.1\\.1, 8\\.8\\.8\\.8|dns = 10.10.11.1, 10.10.11.2|g' /etc/swanctl/conf.d/ikev2-vpn.conf 2>/dev/null || true
+    if command -v swanctl >/dev/null 2>&1; then
+        swanctl --load-pools --noprompt 2>/dev/null || true
+        swanctl --load-conns --noprompt 2>/dev/null || true
+    fi
+fi
+
+if [ -f /etc/systemd/system/ike-ui.service ] && [ -w /etc/systemd/system/ike-ui.service ] && [ -w /etc/systemd/system ]; then
+    sed -i 's|gunicorn .* app:app|gunicorn --workers 1 --threads 16 --worker-class gthread --worker-connections 1000 --timeout 30 --graceful-timeout 2 -b 127.0.0.1:8000 app:app|g' /etc/systemd/system/ike-ui.service 2>/dev/null || true
     if ! grep -q "SWANCTL_SECRETS_PATH=" /etc/systemd/system/ike-ui.service; then
-        sed -i '/SECRETS_PATH=/a Environment="SWANCTL_SECRETS_PATH=/etc/swanctl/conf.d/secrets.conf"' /etc/systemd/system/ike-ui.service
+        sed -i '/SECRETS_PATH=/a Environment="SWANCTL_SECRETS_PATH=/etc/swanctl/conf.d/secrets.conf"' /etc/systemd/system/ike-ui.service 2>/dev/null || true
     fi
     if grep -q "^ReadWritePaths=" /etc/systemd/system/ike-ui.service; then
-        sed -i 's| /etc/ipsec.secrets| -/etc/ipsec.secrets|g' /etc/systemd/system/ike-ui.service
-        sed -i 's| --/etc/ipsec.secrets| -/etc/ipsec.secrets|g' /etc/systemd/system/ike-ui.service
+        sed -i 's| /etc/ipsec.secrets| -/etc/ipsec.secrets|g' /etc/systemd/system/ike-ui.service 2>/dev/null || true
+        sed -i 's| --/etc/ipsec.secrets| -/etc/ipsec.secrets|g' /etc/systemd/system/ike-ui.service 2>/dev/null || true
         if ! grep -q "/etc/swanctl/conf.d" /etc/systemd/system/ike-ui.service; then
-            sed -i 's|^ReadWritePaths=.*|& -/etc/swanctl/conf.d|' /etc/systemd/system/ike-ui.service
+            sed -i 's|^ReadWritePaths=.*|& -/etc/swanctl/conf.d|' /etc/systemd/system/ike-ui.service 2>/dev/null || true
         fi
+    fi
+    if grep -q "^CapabilityBoundingSet=" /etc/systemd/system/ike-ui.service && ! grep -q "^CapabilityBoundingSet=.*CAP_NET_RAW" /etc/systemd/system/ike-ui.service; then
+        sed -i 's|^CapabilityBoundingSet=.*|& CAP_NET_RAW|' /etc/systemd/system/ike-ui.service 2>/dev/null || true
     fi
     systemctl daemon-reload 2>/dev/null || true
 fi
