@@ -397,14 +397,19 @@
             flex-direction: column;
             gap: 0.3rem;
         }
-        .dns-mode-option:hover:not(:disabled) {
-            border-color: var(--accent-cyan);
-            background: var(--bg-card-hover);
+        .dns-mode-option:hover:not(:disabled):not(.active) {
+            background: rgba(255, 255, 255, 0.045);
         }
         .dns-mode-option.active {
             border-color: var(--accent-cyan);
             background: rgba(45, 212, 191, 0.1);
             box-shadow: 0 0 0 1px rgba(45, 212, 191, 0.25);
+        }
+        .dns-mode-option.active .dns-mode-title {
+            color: var(--accent-cyan);
+        }
+        .dns-mode-option.active .dns-mode-desc {
+            color: var(--text-secondary);
         }
         .dns-mode-option:disabled {
             opacity: 0.65;
@@ -836,31 +841,31 @@
             <div class="card" style="margin-top: 1.5rem;">
                 <div class="card-header">
                     <h2>DNS Protection</h2>
-                    <p>Choose a DNS filter for your own connection — changes apply immediately without reconnecting</p>
+                    <p>Choose a protection level for your connection. Changes take effect right away.</p>
                 </div>
                 <div class="card-body">
-                    <div id="dnsShieldAlert" style="margin-bottom: 0.75rem;"></div>
+                    <div id="dnsShieldAlert"></div>
                     <div class="dns-mode-grid" id="dnsModeGrid">
                         <button type="button" class="dns-mode-option {% if (user.dns_shield or 'off') == 'off' %}active{% endif %}" data-mode="off" onclick="selectDnsShield('off', this)">
                             <div class="dns-mode-title">
                                 <span>Off</span>
                                 <span class="dns-mode-badge">Active</span>
                             </div>
-                            <div class="dns-mode-desc">Standard DNS (1.1.1.1) with no filtering.</div>
+                            <div class="dns-mode-desc">Standard connection with no filtering.</div>
                         </button>
                         <button type="button" class="dns-mode-option {% if user.dns_shield == 'ads_scam' %}active{% endif %}" data-mode="ads_scam" onclick="selectDnsShield('ads_scam', this)">
                             <div class="dns-mode-title">
                                 <span>Ads &amp; Scam</span>
                                 <span class="dns-mode-badge">Active</span>
                             </div>
-                            <div class="dns-mode-desc">Blocks ads, trackers, phishing &amp; scam sites (AdGuard DNS).</div>
+                            <div class="dns-mode-desc">Blocks ads, trackers, phishing, and scam sites.</div>
                         </button>
                         <button type="button" class="dns-mode-option {% if user.dns_shield == 'family' %}active{% endif %}" data-mode="family" onclick="selectDnsShield('family', this)">
                             <div class="dns-mode-title">
                                 <span>Family</span>
                                 <span class="dns-mode-badge">Active</span>
                             </div>
-                            <div class="dns-mode-desc">Ads, scam &amp; adult content filter (AdGuard Family).</div>
+                            <div class="dns-mode-desc">Blocks ads, scam sites, and adult content.</div>
                         </button>
                     </div>
                     <div class="dns-note-box">
@@ -1301,6 +1306,7 @@
                 if (response.status === 429) {
                     const data = await response.json().catch(() => ({}));
                     if (alertBox) {
+                        alertBox.style.marginBottom = '0.75rem';
                         alertBox.innerHTML = `<div class="alert alert-danger">${escapeHtml(data.error || 'Too many changes. Please wait a minute and try again.')}</div>`;
                     }
                     return;
@@ -1311,15 +1317,18 @@
                     currentDnsShield = res.dns_shield;
                     buttons.forEach(b => b.classList.toggle('active', b.dataset.mode === currentDnsShield));
                     if (alertBox) {
-                        alertBox.innerHTML = `<div class="alert alert-success">${escapeHtml(res.message || 'DNS protection updated.')}</div>`;
+                        alertBox.style.marginBottom = '';
+                        alertBox.innerHTML = '';
                     }
                 } else {
                     if (alertBox) {
+                        alertBox.style.marginBottom = '0.75rem';
                         alertBox.innerHTML = `<div class="alert alert-danger">${escapeHtml((res && res.error) || 'Failed to update DNS protection.')}</div>`;
                     }
                 }
             } catch (err) {
                 if (alertBox) {
+                    alertBox.style.marginBottom = '0.75rem';
                     alertBox.innerHTML = '<div class="alert alert-danger">Connection error. Please try again.</div>';
                 }
             } finally {
