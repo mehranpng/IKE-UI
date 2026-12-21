@@ -2,7 +2,7 @@
 set -e
 
 REPO_URL="https://github.com/mehranpng/IKE-UI.git"
-APP_VERSION="1.11.6"
+APP_VERSION="1.11.7"
 INSTALL_DIR="/opt/ike-ui"
 PANEL_DIR="${INSTALL_DIR}/panel"
 DB_DIR="/etc/strongswan-panel"
@@ -861,6 +861,54 @@ install_sing_box() {
     return 0
 }
 
+ABUSE_CHAIN="IKE_ABUSE_GUARD"
+
+remove_abuse_protection() {
+    while iptables -D FORWARD -s 10.10.10.0/24 -j "$ABUSE_CHAIN" 2>/dev/null; do :; done
+    iptables -F "$ABUSE_CHAIN" 2>/dev/null || true
+    iptables -X "$ABUSE_CHAIN" 2>/dev/null || true
+}
+
+apply_abuse_protection() {
+    remove_abuse_protection
+    iptables -N "$ABUSE_CHAIN" 2>/dev/null || true
+    iptables -F "$ABUSE_CHAIN" 2>/dev/null || true
+
+    # 1. Always allow established/related traffic so active connections are never interrupted
+    iptables -A "$ABUSE_CHAIN" -m conntrack --ctstate ESTABLISHED,RELATED -j RETURN 2>/dev/null || \
+        iptables -A "$ABUSE_CHAIN" -m state --state ESTABLISHED,RELATED -j RETURN 2>/dev/null || true
+
+    # 2. Block internal/private datacenter network probing (no public port blocked)
+    local cidr
+    for cidr in 10.0.0.0/8 172.16.0.0/12 192.168.0.0/16 100.64.0.0/10 169.254.0.0/16; do
+        iptables -A "$ABUSE_CHAIN" -d "$cidr" -j DROP 2>/dev/null || true
+    done
+
+    # 3. Anti brute-force rate limit on sensitive TCP ports (NEW SYN only; normal work allowed)
+    iptables -A "$ABUSE_CHAIN" -p tcp --syn \
+        -m multiport --dports 22,23,25,445,3389,3306,5432,6379,27017 \
+        -m hashlimit --hashlimit-name ike_sens_ports --hashlimit-mode srcip \
+        --hashlimit-above 6/min --hashlimit-burst 10 -j DROP 2>/dev/null || true
+
+    # 4. Anti port-scan global TCP SYN rate limit
+    iptables -A "$ABUSE_CHAIN" -p tcp --syn \
+        -m hashlimit --hashlimit-name ike_syn_scan --hashlimit-mode srcip \
+        --hashlimit-above 50/sec --hashlimit-burst 100 -j DROP 2>/dev/null || true
+
+    # 5. Anti connection-flood concurrent TCP connection limit per client IP
+    iptables -A "$ABUSE_CHAIN" -p tcp --syn \
+        -m connlimit --connlimit-above 250 --connlimit-mask 32 -j DROP 2>/dev/null || true
+
+    # 6. Anti UDP-flood on non-DNS/non-QUIC flows
+    iptables -A "$ABUSE_CHAIN" -p udp \
+        -m multiport ! --dports 53,443 \
+        -m hashlimit --hashlimit-name ike_udp_flood --hashlimit-mode srcip \
+        --hashlimit-above 150/sec --hashlimit-burst 300 -j DROP 2>/dev/null || true
+
+    iptables -A "$ABUSE_CHAIN" -j RETURN 2>/dev/null || true
+    iptables -I FORWARD 1 -s 10.10.10.0/24 -j "$ABUSE_CHAIN" 2>/dev/null || true
+}
+
 apply_firewall() {
     detect_network
     iptables -t nat -C POSTROUTING -s 10.10.10.0/24 -o "$NET_IFACE" -j MASQUERADE 2>/dev/null || \
@@ -904,6 +952,20 @@ apply_firewall() {
     if [ -n "$current_port" ] && [ "$current_port" != "443" ] && [ "$current_port" != "80" ]; then
         iptables -C INPUT -p tcp --dport "${current_port}" -j ACCEPT 2>/dev/null || \
             iptables -A INPUT -p tcp --dport "${current_port}" -j ACCEPT 2>/dev/null || true
+    fi
+
+    local abuse_enabled="1"
+    if [ -f "${DB_PATH}" ] && command -v sqlite3 >/dev/null 2>&1; then
+        local db_val
+        db_val=$(sqlite3 "${DB_PATH}" "SELECT value FROM system_config WHERE key='abuse_protection_enabled';" 2>/dev/null || true)
+        if [ "$db_val" = "0" ]; then
+            abuse_enabled="0"
+        fi
+    fi
+    if [ "$abuse_enabled" = "1" ]; then
+        apply_abuse_protection
+    else
+        remove_abuse_protection
     fi
 }
 
@@ -2049,6 +2111,7 @@ uninstall_all() {
     systemctl stop ike-rules 2>/dev/null || true
     systemctl disable ike-rules 2>/dev/null || true
     rm -f /etc/systemd/system/ike-rules.service
+    remove_abuse_protection
 
     systemctl daemon-reload
 

@@ -70,6 +70,25 @@
             </div>
 
             <div class="card settings-card">
+                <div class="card-header settings-header-flex">
+                    <div class="settings-header-title">
+                        <h2>Smart Abuse Protection</h2>
+                        <p>Limits brute force, port scans & internal network probing without blocking normal ports</p>
+                    </div>
+                    <div class="settings-header-actions">
+                        <span id="abuseProtectionPill" class="status-pill {% if abuse_protection_enabled %}status-active{% else %}status-disabled{% endif %}">
+                            <span class="status-dot"></span>
+                            <span id="abuseProtectionPillText">{% if abuse_protection_enabled %}Active{% else %}Disabled{% endif %}</span>
+                        </span>
+                        <label class="switch-toggle-lg">
+                            <input type="checkbox" id="abuseProtectionToggle" {% if abuse_protection_enabled %}checked{% endif %} onchange="onAbuseProtectionToggleChange(this)">
+                            <span class="switch-slider"></span>
+                        </label>
+                    </div>
+                </div>
+            </div>
+
+            <div class="card settings-card">
                 <div class="card-header settings-header-flex stack-mobile">
                     <div class="settings-header-title">
                         <h2>Proxy Engine</h2>
@@ -1029,6 +1048,45 @@
             if (pill) {
                 pill.className = 'status-pill ' + (isEnabled ? 'status-active' : 'status-disabled');
                 pill.innerHTML = `<span class="status-dot"></span><span id="vpnStatusPillText">${isEnabled ? 'Online' : 'Stopped'}</span>`;
+            }
+        }
+
+        async function onAbuseProtectionToggleChange(checkbox) {
+            const targetState = checkbox.checked;
+            checkbox.disabled = true;
+            updateAbuseProtectionUI(targetState);
+            try {
+                const response = await fetch(`${BASE_PATH}/settings/toggle-abuse-protection`, {
+                    method: 'POST',
+                    headers: {
+                        'X-Requested-With': 'XMLHttpRequest',
+                        'Content-Type': 'application/json',
+                        'X-CSRFToken': CSRF_TOKEN
+                    },
+                    body: JSON.stringify({ state: targetState })
+                });
+                const res = await response.json();
+                if (res && res.success) {
+                    checkbox.checked = res.abuse_protection_enabled;
+                    updateAbuseProtectionUI(res.abuse_protection_enabled);
+                    showToast(res.message, res.abuse_protection_enabled ? 'success' : 'warning', 3000);
+                } else {
+                    throw new Error((res && res.error) || 'Failed to toggle abuse protection');
+                }
+            } catch (err) {
+                checkbox.checked = !targetState;
+                updateAbuseProtectionUI(!targetState);
+                showToast(err.message || 'Connection error with server.', 'error');
+            } finally {
+                checkbox.disabled = false;
+            }
+        }
+
+        function updateAbuseProtectionUI(isEnabled) {
+            const pill = document.getElementById('abuseProtectionPill');
+            if (pill) {
+                pill.className = 'status-pill ' + (isEnabled ? 'status-active' : 'status-disabled');
+                pill.innerHTML = `<span class="status-dot"></span><span id="abuseProtectionPillText">${isEnabled ? 'Active' : 'Disabled'}</span>`;
             }
         }
 

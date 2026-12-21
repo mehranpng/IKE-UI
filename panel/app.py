@@ -89,7 +89,7 @@ def get_persistent_secret_key():
 
 get_secret_key = get_persistent_secret_key
 
-APP_VERSION = "1.11.6"
+APP_VERSION = "1.11.7"
 
 SUB_SESSION_LIFETIME = 3 * 24 * 3600
 
@@ -5085,6 +5085,7 @@ def settings():
     session_timeout_formatted = format_duration_minutes(session_timeout)
     api_key_hash = get_system_config("api_key_hash", "")
     auto_delete_inactive_enabled = (get_system_config("auto_delete_inactive_enabled", "0") == "1")
+    abuse_protection_enabled = (get_system_config("abuse_protection_enabled", "1") == "1")
     try:
         auto_delete_inactive_days = int(get_system_config("auto_delete_inactive_days", "7"))
         if not (1 <= auto_delete_inactive_days <= 90):
@@ -5095,6 +5096,7 @@ def settings():
     return render_template(
         "settings.html",
         vpn_enabled=vpn_status,
+        abuse_protection_enabled=abuse_protection_enabled,
         sub_portal_enabled=sub_portal_status,
         sub_portal_url=sub_portal_url,
         sub_path=cur_sub_path,
@@ -5446,6 +5448,139 @@ def toggle_vpn_service():
         return jsonify({
             "success": True,
             "vpn_enabled": new_status,
+            "message": msg
+        })
+    flash(msg, "success" if new_status else "warning")
+    return redirect(url_for("settings"))
+
+ABUSE_CHAIN = "IKE_ABUSE_GUARD"
+abuse_lock = threading.Lock()
+
+def sync_abuse_protection(enabled=None):
+    with abuse_lock:
+        try:
+            if enabled is None:
+                enabled = (get_system_config("abuse_protection_enabled", "1") == "1")
+            if not shutil.which("iptables"):
+                return False, "iptables not available"
+
+            # Always remove existing jump rules first to prevent duplicates
+            for _ in range(10):
+                rm = subprocess.run(
+                    ["iptables", "-D", "FORWARD", "-s", "10.10.10.0/24", "-j", ABUSE_CHAIN],
+                    check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL
+                )
+                if rm.returncode != 0:
+                    break
+
+            if not enabled:
+                subprocess.run(["iptables", "-F", ABUSE_CHAIN], check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                subprocess.run(["iptables", "-X", ABUSE_CHAIN], check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                return True, "disabled"
+
+            subprocess.run(["iptables", "-N", ABUSE_CHAIN], check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            subprocess.run(["iptables", "-F", ABUSE_CHAIN], check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+            # 1. Always allow established/related traffic so active connections are never interrupted
+            res = subprocess.run(
+                ["iptables", "-A", ABUSE_CHAIN, "-m", "conntrack", "--ctstate", "ESTABLISHED,RELATED", "-j", "RETURN"],
+                check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL
+            )
+            if res.returncode != 0:
+                subprocess.run(
+                    ["iptables", "-A", ABUSE_CHAIN, "-m", "state", "--state", "ESTABLISHED,RELATED", "-j", "RETURN"],
+                    check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL
+                )
+
+            # 2. Block internal/private datacenter network probing (no public port blocked)
+            for cidr in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "100.64.0.0/10", "169.254.0.0/16"):
+                subprocess.run(
+                    ["iptables", "-A", ABUSE_CHAIN, "-d", cidr, "-j", "DROP"],
+                    check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL
+                )
+
+            # 3. Anti brute-force rate limit on sensitive TCP ports (NEW SYN only; normal work allowed)
+            subprocess.run(
+                [
+                    "iptables", "-A", ABUSE_CHAIN, "-p", "tcp", "--syn",
+                    "-m", "multiport", "--dports", "22,23,25,445,3389,3306,5432,6379,27017",
+                    "-m", "hashlimit", "--hashlimit-name", "ike_sens_ports",
+                    "--hashlimit-mode", "srcip", "--hashlimit-above", "6/min",
+                    "--hashlimit-burst", "10", "-j", "DROP"
+                ],
+                check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL
+            )
+
+            # 4. Anti port-scan global TCP SYN rate limit
+            subprocess.run(
+                [
+                    "iptables", "-A", ABUSE_CHAIN, "-p", "tcp", "--syn",
+                    "-m", "hashlimit", "--hashlimit-name", "ike_syn_scan",
+                    "--hashlimit-mode", "srcip", "--hashlimit-above", "50/sec",
+                    "--hashlimit-burst", "100", "-j", "DROP"
+                ],
+                check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL
+            )
+
+            # 5. Anti connection-flood concurrent TCP connection limit per client IP
+            subprocess.run(
+                [
+                    "iptables", "-A", ABUSE_CHAIN, "-p", "tcp", "--syn",
+                    "-m", "connlimit", "--connlimit-above", "250", "--connlimit-mask", "32",
+                    "-j", "DROP"
+                ],
+                check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL
+            )
+
+            # 6. Anti UDP-flood on non-DNS/non-QUIC flows
+            subprocess.run(
+                [
+                    "iptables", "-A", ABUSE_CHAIN, "-p", "udp",
+                    "-m", "multiport", "!", "--dports", "53,443",
+                    "-m", "hashlimit", "--hashlimit-name", "ike_udp_flood",
+                    "--hashlimit-mode", "srcip", "--hashlimit-above", "150/sec",
+                    "--hashlimit-burst", "300", "-j", "DROP"
+                ],
+                check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL
+            )
+
+            # 7. Default return to normal forwarding rules
+            subprocess.run(["iptables", "-A", ABUSE_CHAIN, "-j", "RETURN"], check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+            # Attach chain at top of FORWARD for VPN subnet
+            subprocess.run(
+                ["iptables", "-I", "FORWARD", "1", "-s", "10.10.10.0/24", "-j", ABUSE_CHAIN],
+                check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL
+            )
+            return True, "enabled"
+        except Exception as e:
+            print(f"[!] Error syncing abuse protection: {e}", file=sys.stderr)
+            return False, str(e)
+
+@app.route("/settings/toggle-abuse-protection", methods=["POST"])
+@login_required
+def toggle_abuse_protection():
+    is_ajax = request.headers.get("X-Requested-With") == "XMLHttpRequest" or request.is_json or request.accept_mimetypes.best == "application/json"
+    data = request.get_json(silent=True) or {}
+    if "state" in data:
+        new_status = bool(data["state"])
+    else:
+        current_status = (get_system_config("abuse_protection_enabled", "1") == "1")
+        new_status = not current_status
+
+    set_system_config("abuse_protection_enabled", "1" if new_status else "0")
+    ok, detail = sync_abuse_protection(new_status)
+
+    status_text = "enabled" if new_status else "disabled"
+    msg = f"Smart Abuse Protection is now {status_text}."
+    if new_status and not ok:
+        msg = f"Smart Abuse Protection saved as enabled ({detail})."
+
+    if is_ajax:
+        return jsonify({
+            "success": True,
+            "abuse_protection_enabled": new_status,
+            "applied": ok,
             "message": msg
         })
     flash(msg, "success" if new_status else "warning")
@@ -6016,6 +6151,10 @@ def api_test_raw_proxy():
 
 init_db()
 sync_ipsec_secrets()
+try:
+    sync_abuse_protection()
+except Exception:
+    pass
 start_accounting_daemon()
 
 if __name__ == "__main__":
