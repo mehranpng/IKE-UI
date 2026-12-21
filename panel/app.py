@@ -34,8 +34,19 @@ BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 INSTALL_DIR = os.path.dirname(BASE_DIR)
 DB_PATH = os.environ.get("DB_PATH", "/etc/strongswan-panel/panel.db")
 SECRETS_PATH = os.environ.get("SECRETS_PATH", "/etc/ipsec.secrets")
+SWANCTL_SECRETS_PATH = os.environ.get("SWANCTL_SECRETS_PATH", "/etc/swanctl/conf.d/secrets.conf")
+SWANCTL_CONF_PATH = os.environ.get("SWANCTL_CONF_PATH", "/etc/swanctl/conf.d/ikev2-vpn.conf")
 SECRET_KEY_PATH = os.environ.get("SECRET_KEY_PATH", "/etc/strongswan-panel/secret.key")
 CONFIG_DIR = os.path.dirname(DB_PATH) or "/etc/strongswan-panel"
+
+def get_vpn_backend():
+    if shutil.which("swanctl") and os.path.exists(SWANCTL_CONF_PATH):
+        return "swanctl"
+    if shutil.which("ipsec") and os.path.exists("/etc/ipsec.conf"):
+        return "ipsec"
+    if shutil.which("swanctl"):
+        return "swanctl"
+    return "ipsec"
 SERVER_DOMAIN = os.environ.get("SERVER_DOMAIN", "vpn.example.com")
 PANEL_PORT = int(os.environ.get("PANEL_PORT", 8000))
 
@@ -78,7 +89,7 @@ def get_persistent_secret_key():
 
 get_secret_key = get_persistent_secret_key
 
-APP_VERSION = "1.11.3"
+APP_VERSION = "1.11.4"
 
 SUB_SESSION_LIFETIME = 3 * 24 * 3600
 
@@ -963,6 +974,20 @@ if command -v nginx >/dev/null 2>&1; then
     fi
 fi
 
+if [ -f /etc/systemd/system/ike-ui.service ]; then
+    if ! grep -q "SWANCTL_SECRETS_PATH=" /etc/systemd/system/ike-ui.service; then
+        sed -i '/SECRETS_PATH=/a Environment="SWANCTL_SECRETS_PATH=/etc/swanctl/conf.d/secrets.conf"' /etc/systemd/system/ike-ui.service
+    fi
+    if grep -q "^ReadWritePaths=" /etc/systemd/system/ike-ui.service; then
+        sed -i 's| /etc/ipsec.secrets| -/etc/ipsec.secrets|g' /etc/systemd/system/ike-ui.service
+        sed -i 's| --/etc/ipsec.secrets| -/etc/ipsec.secrets|g' /etc/systemd/system/ike-ui.service
+        if ! grep -q "/etc/swanctl/conf.d" /etc/systemd/system/ike-ui.service; then
+            sed -i 's|^ReadWritePaths=.*|& -/etc/swanctl/conf.d|' /etc/systemd/system/ike-ui.service
+        fi
+    fi
+    systemctl daemon-reload 2>/dev/null || true
+fi
+
 update_status "restarting" "service" 95 "Restarting IKE-UI panel service..."
 rm -f "$LOCK_FILE"
 
@@ -1206,15 +1231,29 @@ def init_db():
 
 sync_lock = threading.Lock()
 
+def _terminate_all_sas():
+    if get_vpn_backend() == "swanctl":
+        subprocess.run(["swanctl", "--terminate", "--ike", "ikev2-vpn"], check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    else:
+        subprocess.run(["ipsec", "down", "ikev2-vpn"], check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+def _terminate_sa(sa_id):
+    if not sa_id:
+        return
+    if get_vpn_backend() == "swanctl":
+        subprocess.run(["swanctl", "--terminate", "--ike-id", str(sa_id)], check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    else:
+        subprocess.run(["ipsec", "down", f"ikev2-vpn[{sa_id}]"], check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        subprocess.run(["ipsec", "down", str(sa_id)], check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
 def disconnect_all_sas():
     try:
-        subprocess.run(["ipsec", "down", "ikev2-vpn"], check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        _terminate_all_sas()
         online = fetch_online_users_raw()
         for u, data in online.items():
             for sa_id in data.get("sa_ids", []):
                 if sa_id:
-                    subprocess.run(["ipsec", "down", f"ikev2-vpn[{sa_id}]"], check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-                    subprocess.run(["ipsec", "down", str(sa_id)], check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                    _terminate_sa(sa_id)
         invalidate_online_cache()
     except Exception as e:
         print(f"[!] Error disconnecting all SAs: {e}", file=sys.stderr)
@@ -1229,8 +1268,7 @@ def disconnect_user_sas(username, online_dict=None):
         if user_info:
             for sa_id in user_info.get("sa_ids", []):
                 if sa_id:
-                    subprocess.run(["ipsec", "down", f"ikev2-vpn[{sa_id}]"], check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-                    subprocess.run(["ipsec", "down", str(sa_id)], check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                    _terminate_sa(sa_id)
             invalidate_online_cache()
     except Exception as e:
         print(f"[!] Error disconnecting SAs for {username}: {e}", file=sys.stderr)
@@ -1254,8 +1292,7 @@ def disconnect_excess_sas(username, max_devices, online_dict=None):
                 excess_sas = sorted_sas[:excess_count]
                 for sa_id in excess_sas:
                     if sa_id:
-                        subprocess.run(["ipsec", "down", f"ikev2-vpn[{sa_id}]"], check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-                        subprocess.run(["ipsec", "down", str(sa_id)], check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                        _terminate_sa(sa_id)
                 invalidate_online_cache()
     except Exception as e:
         print(f"[!] Error disconnecting excess SAs for {username}: {e}", file=sys.stderr)
@@ -1295,10 +1332,20 @@ def _write_secrets_file(path, content):
 def sync_ipsec_secrets():
     with sync_lock:
         try:
+            backend = get_vpn_backend()
             vpn_enabled = (get_system_config("vpn_enabled", "1") == "1")
             if not vpn_enabled:
-                _write_secrets_file(SECRETS_PATH, ": RSA privkey.pem\n")
-                subprocess.run(["ipsec", "rereadsecrets"], check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                if backend == "swanctl":
+                    parent_dir = os.path.dirname(os.path.abspath(SWANCTL_SECRETS_PATH))
+                    try:
+                        os.makedirs(parent_dir, exist_ok=True)
+                    except OSError:
+                        pass
+                    _write_secrets_file(SWANCTL_SECRETS_PATH, "secrets {\n}\n")
+                    subprocess.run(["swanctl", "--load-creds", "--clear", "--noprompt"], check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                else:
+                    _write_secrets_file(SECRETS_PATH, ": RSA privkey.pem\n")
+                    subprocess.run(["ipsec", "rereadsecrets"], check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
                 return
 
             conn = get_db()
@@ -1308,7 +1355,7 @@ def sync_ipsec_secrets():
             conn.close()
 
             now = datetime.datetime.now()
-            active_lines = [": RSA privkey.pem"]
+            active_users = []
 
             for u in users:
                 is_active = u["is_active"] if u["is_active"] is not None else 1
@@ -1327,13 +1374,35 @@ def sync_ipsec_secrets():
                 if is_active == 1:
                     clean_pwd = re.sub(r'[\r\n\x00]', '', str(u["password"])).replace('\\', '\\\\').replace('"', '\\"')
                     clean_uname = re.sub(r'[\r\n\x00]', '', str(u["username"])).replace('\\', '\\\\').replace('"', '\\"')
+                    active_users.append((clean_uname, clean_pwd))
+
+            if backend == "swanctl":
+                parent_dir = os.path.dirname(os.path.abspath(SWANCTL_SECRETS_PATH))
+                try:
+                    os.makedirs(parent_dir, exist_ok=True)
+                except OSError:
+                    pass
+                if not active_users:
+                    content = "secrets {\n}\n"
+                else:
+                    blocks = ["secrets {"]
+                    for idx, (clean_uname, clean_pwd) in enumerate(active_users):
+                        blocks.append(f"    eap-{idx} {{")
+                        blocks.append(f'        id = "{clean_uname}"')
+                        blocks.append(f'        secret = "{clean_pwd}"')
+                        blocks.append("    }")
+                    blocks.append("}")
+                    content = "\n".join(blocks) + "\n"
+                _write_secrets_file(SWANCTL_SECRETS_PATH, content)
+                subprocess.run(["swanctl", "--load-creds", "--clear", "--noprompt"], check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            else:
+                active_lines = [": RSA privkey.pem"]
+                for clean_uname, clean_pwd in active_users:
                     active_lines.append(f'"{clean_uname}" : EAP "{clean_pwd}"')
-
-            _write_secrets_file(SECRETS_PATH, "\n".join(active_lines) + "\n")
-
-            subprocess.run(["ipsec", "rereadsecrets"], check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                _write_secrets_file(SECRETS_PATH, "\n".join(active_lines) + "\n")
+                subprocess.run(["ipsec", "rereadsecrets"], check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         except Exception as e:
-            print(f"[!] Error syncing ipsec.secrets: {e}", file=sys.stderr)
+            print(f"[!] Error syncing VPN secrets: {e}", file=sys.stderr)
 
 user_live_speeds = {}
 user_speed_lock = threading.Lock()
@@ -1418,6 +1487,317 @@ def invalidate_online_cache():
         cached_online_time = 0
         cached_online_users = {}
 
+def _parse_vici_raw(text):
+    """Parse `swanctl --list-sas --raw` output into a list of (conn_name, sa_dict) tuples."""
+    n = len(text)
+    pos = 0
+
+    def skip_ws():
+        nonlocal pos
+        while pos < n and text[pos] in " \t\r\n":
+            pos += 1
+
+    def read_token(stop_chars):
+        nonlocal pos
+        skip_ws()
+        if pos >= n:
+            return ""
+        ch = text[pos]
+        if ch in ("'", '"'):
+            quote_ch = ch
+            pos += 1
+            chars = []
+            while pos < n and text[pos] != quote_ch:
+                if text[pos] == "\\" and pos + 1 < n:
+                    pos += 1
+                chars.append(text[pos])
+                pos += 1
+            if pos < n:
+                pos += 1
+            return "".join(chars)
+        start = pos
+        while pos < n and text[pos] not in stop_chars:
+            pos += 1
+        return text[start:pos].strip()
+
+    def parse_list():
+        nonlocal pos
+        pos += 1  # consume '['
+        items = []
+        while pos < n:
+            skip_ws()
+            if pos >= n:
+                break
+            if text[pos] == "]":
+                pos += 1
+                break
+            val = read_token(" \t\r\n]")
+            if val != "":
+                items.append(val)
+        return items
+
+    def parse_section():
+        nonlocal pos
+        pos += 1  # consume '{'
+        data = {}
+        while pos < n:
+            skip_ws()
+            if pos >= n:
+                break
+            if text[pos] == "}":
+                pos += 1
+                break
+            key = read_token("={}[\r\n")
+            skip_ws()
+            if pos >= n:
+                break
+            if text[pos] == "{":
+                val = parse_section()
+                if key in data:
+                    if isinstance(data[key], list):
+                        data[key].append(val)
+                    else:
+                        data[key] = [data[key], val]
+                else:
+                    data[key] = val
+            elif text[pos] == "=":
+                pos += 1
+                skip_ws()
+                if pos < n and text[pos] == "[":
+                    data[key] = parse_list()
+                elif pos < n and text[pos] == "{":
+                    data[key] = parse_section()
+                else:
+                    data[key] = read_token(" \t\r\n{}[]")
+            elif text[pos] == "}":
+                pos += 1
+                break
+            else:
+                # Unexpected char, advance to avoid infinite loop
+                pos += 1
+        return data
+
+    results = []
+    while pos < n:
+        skip_ws()
+        if pos >= n:
+            break
+        # Expect `list-sa event { ... }`
+        header = read_token("{\r\n")
+        skip_ws()
+        if pos < n and text[pos] == "{":
+            # Inside `list-sa event { <conn_name> { ... } }`
+            pos += 1  # consume '{'
+            while pos < n:
+                skip_ws()
+                if pos >= n:
+                    break
+                if text[pos] == "}":
+                    pos += 1
+                    break
+                conn_name = read_token("={}[\r\n")
+                skip_ws()
+                if pos < n and text[pos] == "{":
+                    sa_dict = parse_section()
+                    if conn_name and isinstance(sa_dict, dict):
+                        results.append((conn_name, sa_dict))
+                elif pos < n and text[pos] == "}":
+                    pos += 1
+                    break
+                else:
+                    pos += 1
+        else:
+            pos += 1
+    return results
+
+def _match_db_user(candidates, db_users_set, db_users_lower):
+    for cand in candidates:
+        if not cand:
+            continue
+        cand_clean = cand
+        if "\\" in cand_clean:
+            cand_clean = cand_clean.split("\\")[-1]
+        if "/" in cand_clean:
+            cand_clean = cand_clean.split("/")[-1]
+        if "@" in cand_clean and cand_clean not in db_users_set:
+            cand_clean = cand_clean.split("@")[0]
+
+        if cand in db_users_set:
+            return cand
+        elif cand_clean in db_users_set:
+            return cand_clean
+        elif cand.lower() in db_users_lower:
+            return db_users_lower[cand.lower()]
+        elif cand_clean.lower() in db_users_lower:
+            return db_users_lower[cand_clean.lower()]
+    return None
+
+def _fetch_online_users_swanctl(db_users_set, db_users_lower):
+    online = {}
+    res = subprocess.run(["swanctl", "--list-sas", "--raw"], capture_output=True, text=True, check=False)
+    output = res.stdout or ""
+    if not output.strip():
+        return online
+
+    for conn_name, sa in _parse_vici_raw(output):
+        state = str(sa.get("state", "")).upper()
+        if state != "ESTABLISHED":
+            continue
+
+        sa_id = str(sa.get("uniqueid", "")).strip()
+        if not sa_id:
+            continue
+
+        candidates = []
+        for field in ("remote-eap-id", "remote-id"):
+            val = sa.get(field)
+            if isinstance(val, str) and val.strip():
+                candidates.append(val.strip("'\" \t"))
+
+        matched_user = _match_db_user(candidates, db_users_set, db_users_lower)
+        if not matched_user:
+            continue
+
+        raw_ip = str(sa.get("remote-host", "")).strip()
+        client_ip = raw_ip if (raw_ip and not raw_ip.startswith("%") and raw_ip != "0.0.0.0") else ""
+
+        est_raw = str(sa.get("established", "")).strip()
+        established_str = f"{est_raw} seconds ago" if est_raw.isdigit() else est_raw
+
+        vip = None
+        remote_vips = sa.get("remote-vips")
+        if isinstance(remote_vips, list):
+            for v in remote_vips:
+                v_str = str(v).strip()
+                if re.match(r"^(?:\d{1,3}\.){3}\d{1,3}$", v_str) and v_str != "0.0.0.0":
+                    vip = v_str
+                    break
+        elif isinstance(remote_vips, dict):
+            for v in remote_vips.values():
+                v_str = str(v).strip()
+                if re.match(r"^(?:\d{1,3}\.){3}\d{1,3}$", v_str) and v_str != "0.0.0.0":
+                    vip = v_str
+                    break
+        elif isinstance(remote_vips, str):
+            v_str = remote_vips.strip()
+            if re.match(r"^(?:\d{1,3}\.){3}\d{1,3}$", v_str) and v_str != "0.0.0.0":
+                vip = v_str
+
+        child_sas = {}
+        bytes_in = 0
+        bytes_out = 0
+        raw_children = sa.get("child-sas")
+        child_list = []
+        if isinstance(raw_children, dict):
+            for ch_name, ch_val in raw_children.items():
+                if isinstance(ch_val, list):
+                    for item in ch_val:
+                        if isinstance(item, dict):
+                            child_list.append(item)
+                elif isinstance(ch_val, dict):
+                    child_list.append(ch_val)
+
+        if child_list:
+            for idx, ch in enumerate(child_list, start=1):
+                try:
+                    c_in = int(ch.get("bytes-in", 0) or 0)
+                except (ValueError, TypeError):
+                    c_in = 0
+                try:
+                    c_out = int(ch.get("bytes-out", 0) or 0)
+                except (ValueError, TypeError):
+                    c_out = 0
+
+                if not vip:
+                    rem_ts = ch.get("remote-ts")
+                    ts_items = rem_ts if isinstance(rem_ts, list) else ([rem_ts] if isinstance(rem_ts, str) else [])
+                    for ts in ts_items:
+                        vip_m = re.search(r"\b(10\.\d+\.\d+\.\d+)\b", str(ts))
+                        if vip_m:
+                            vip = vip_m.group(1)
+                            break
+
+                spi_in = str(ch.get("spi-in", "")).strip()
+                spi_out = str(ch.get("spi-out", "")).strip()
+                if spi_in and spi_out:
+                    c_key = f"spi_{spi_in}_i--{spi_out}_o"
+                elif spi_in:
+                    c_key = f"spi_{spi_in}_i"
+                else:
+                    c_key = f"sa_{sa_id}_ch_{idx}"
+
+                child_sas[c_key] = {
+                    "child_key": c_key,
+                    "child_id": str(ch.get("uniqueid", idx)),
+                    "bytes_in": c_in,
+                    "bytes_out": c_out,
+                    "bytes_total": c_in + c_out
+                }
+                bytes_in += c_in
+                bytes_out += c_out
+        else:
+            c_key = f"sa_{sa_id}_raw"
+            child_sas[c_key] = {
+                "child_key": c_key,
+                "child_id": "0",
+                "bytes_in": 0,
+                "bytes_out": 0,
+                "bytes_total": 0
+            }
+
+        if matched_user not in online:
+            online[matched_user] = {
+                "username": matched_user,
+                "sa_ids": [sa_id],
+                "vips": [vip] if vip else [],
+                "client_ip": client_ip,
+                "established": established_str,
+                "bytes_in": bytes_in,
+                "bytes_out": bytes_out,
+                "bytes_total": bytes_in + bytes_out,
+                "device_count": 1,
+                "sas": {
+                    sa_id: {
+                        "sa_id": sa_id,
+                        "bytes_in": bytes_in,
+                        "bytes_out": bytes_out,
+                        "bytes_total": bytes_in + bytes_out,
+                        "vip": vip,
+                        "client_ip": client_ip,
+                        "established": established_str,
+                        "child_sas": child_sas
+                    }
+                }
+            }
+        else:
+            if sa_id not in online[matched_user]["sa_ids"]:
+                online[matched_user]["sa_ids"].append(sa_id)
+            if vip and vip not in online[matched_user]["vips"]:
+                online[matched_user]["vips"].append(vip)
+            if client_ip and not online[matched_user]["client_ip"]:
+                online[matched_user]["client_ip"] = client_ip
+            online[matched_user]["bytes_in"] += bytes_in
+            online[matched_user]["bytes_out"] += bytes_out
+            online[matched_user]["bytes_total"] += (bytes_in + bytes_out)
+            online[matched_user]["sas"][sa_id] = {
+                "sa_id": sa_id,
+                "bytes_in": bytes_in,
+                "bytes_out": bytes_out,
+                "bytes_total": bytes_in + bytes_out,
+                "vip": vip,
+                "client_ip": client_ip,
+                "established": established_str,
+                "child_sas": child_sas
+            }
+            online[matched_user]["device_count"] = len(online[matched_user]["sa_ids"])
+
+    for uname, udata in online.items():
+        update_user_live_speed(uname, udata.get("bytes_in", 0), udata.get("bytes_out", 0))
+        for sa_id, s_info in udata.get("sas", {}).items():
+            update_sa_live_speed(sa_id, s_info.get("bytes_in", 0), s_info.get("bytes_out", 0))
+
+    return online
+
 def fetch_online_users_raw():
     online = {}
     try:
@@ -1427,6 +1807,9 @@ def fetch_online_users_raw():
 
         db_users_set = set(db_users)
         db_users_lower = {u.lower(): u for u in db_users}
+
+        if get_vpn_backend() == "swanctl":
+            return _fetch_online_users_swanctl(db_users_set, db_users_lower)
 
         res = subprocess.run(["ipsec", "statusall"], capture_output=True, text=True, check=False)
         output = res.stdout or ""
@@ -4424,6 +4807,18 @@ RESERVED_PANEL_PATHS = {
     "api", "backup", "restore", "static", "sub", "subscription"
 }
 
+def _nginx_supports_http2_directive():
+    try:
+        res = subprocess.run(["nginx", "-v"], capture_output=True, text=True, check=False)
+        ver_text = (res.stderr or "") + (res.stdout or "")
+        m = re.search(r"nginx/(\d+)\.(\d+)\.(\d+)", ver_text)
+        if m:
+            ver = (int(m.group(1)), int(m.group(2)), int(m.group(3)))
+            return ver >= (1, 25, 1)
+    except Exception:
+        pass
+    return False
+
 def update_nginx_panel_path(new_path):
     try:
         conf_path = "/etc/nginx/sites-available/ike-ui"
@@ -4443,6 +4838,10 @@ def update_nginx_panel_path(new_path):
             return False, f"Path '/{clean_path}' is a reserved system path and cannot be used."
 
         redirect_port = f":{port}" if str(port) != "443" else ""
+        if _nginx_supports_http2_directive():
+            listen_ssl_block = f"    listen {port} ssl;\n    http2 on;"
+        else:
+            listen_ssl_block = f"    listen {port} ssl http2;"
 
         nginx_conf = f"""server {{
     listen 80;
@@ -4451,7 +4850,7 @@ def update_nginx_panel_path(new_path):
 }}
 
 server {{
-    listen {port} ssl http2;
+{listen_ssl_block}
     server_name {domain};
 
     client_max_body_size 50M;

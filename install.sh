@@ -2,12 +2,15 @@
 set -e
 
 REPO_URL="https://github.com/mehranpng/IKE-UI.git"
-APP_VERSION="1.11.3"
+APP_VERSION="1.11.4"
 INSTALL_DIR="/opt/ike-ui"
 PANEL_DIR="${INSTALL_DIR}/panel"
 DB_DIR="/etc/strongswan-panel"
 DB_PATH="${DB_DIR}/panel.db"
 SECRETS_PATH="/etc/ipsec.secrets"
+SWANCTL_CONF_DIR="/etc/swanctl/conf.d"
+SWANCTL_CONF_PATH="${SWANCTL_CONF_DIR}/ikev2-vpn.conf"
+SWANCTL_SECRETS_PATH="${SWANCTL_CONF_DIR}/secrets.conf"
 SECRET_KEY_PATH="${DB_DIR}/secret.key"
 BIN_PATH="/usr/local/bin/ike-ui"
 ALT_BIN_PATH="/usr/bin/ike-ui"
@@ -118,6 +121,254 @@ get_current_path() {
     echo "$path"
 }
 
+detect_vpn_backend() {
+    if command -v swanctl >/dev/null 2>&1; then
+        if [ -f "${SWANCTL_CONF_PATH}" ]; then
+            echo "swanctl"
+            return 0
+        fi
+        if systemctl is-active --quiet strongswan.service 2>/dev/null && ! systemctl is-active --quiet strongswan-starter.service 2>/dev/null; then
+            echo "swanctl"
+            return 0
+        fi
+    fi
+    if [ -f /etc/ipsec.conf ] && command -v ipsec >/dev/null 2>&1; then
+        echo "ipsec"
+        return 0
+    fi
+    if command -v swanctl >/dev/null 2>&1; then
+        echo "swanctl"
+        return 0
+    fi
+    echo "ipsec"
+}
+
+nginx_http2_listen_block() {
+    local port="$1"
+    local ver_line major minor patch
+    ver_line=$(nginx -v 2>&1 || true)
+    if [[ "$ver_line" =~ nginx/([0-9]+)\.([0-9]+)\.([0-9]+) ]]; then
+        major="${BASH_REMATCH[1]}"
+        minor="${BASH_REMATCH[2]}"
+        patch="${BASH_REMATCH[3]}"
+        if [ "$major" -gt 1 ] || { [ "$major" -eq 1 ] && [ "$minor" -gt 25 ]; } || { [ "$major" -eq 1 ] && [ "$minor" -eq 25 ] && [ "$patch" -ge 1 ]; }; then
+            printf '    listen %s ssl;\n    http2 on;' "$port"
+            return 0
+        fi
+    fi
+    printf '    listen %s ssl http2;' "$port"
+}
+
+configure_strongswan_plugins() {
+    local charon_dir="/etc/strongswan.d/charon"
+    if [ -f "${charon_dir}/kernel-libipsec.conf" ]; then
+        sed -i -E 's/^[[:space:]]*load[[:space:]]*=.*/    load = no/' "${charon_dir}/kernel-libipsec.conf" 2>/dev/null || true
+    fi
+    local p
+    for p in eap-mschapv2 eap-identity md4 des; do
+        if [ -f "${charon_dir}/${p}.conf" ] && grep -qE '^[[:space:]]*load[[:space:]]*=[[:space:]]*no' "${charon_dir}/${p}.conf"; then
+            sed -i -E 's/^[[:space:]]*load[[:space:]]*=[[:space:]]*no/    load = yes/' "${charon_dir}/${p}.conf" 2>/dev/null || true
+        fi
+    done
+}
+
+_split_pem_chain() {
+    local src="$1"
+    local dest_dir="$2"
+    rm -f "${dest_dir}"/* 2>/dev/null || true
+    if [ -f "$src" ]; then
+        python3 - "$src" "$dest_dir" << 'PY_EOF' 2>/dev/null || cp "$src" "${dest_dir}/chain.pem"
+import os, re, sys
+src, dest_dir = sys.argv[1], sys.argv[2]
+with open(src, "r") as f:
+    text = f.read()
+certs = re.findall(r"-----BEGIN CERTIFICATE-----.*?-----END CERTIFICATE-----", text, re.DOTALL)
+if certs:
+    for i, c in enumerate(certs):
+        with open(os.path.join(dest_dir, f"chain_{i}.pem"), "w") as out:
+            out.write(c.strip() + "\n")
+else:
+    with open(os.path.join(dest_dir, "chain.pem"), "w") as out:
+        out.write(text)
+PY_EOF
+    fi
+}
+
+deploy_vpn_certs() {
+    local domain="$1"
+    local le_dir="/etc/letsencrypt/live/${domain}"
+    if [ ! -d "$le_dir" ]; then
+        return 1
+    fi
+
+    local cert_src="${le_dir}/fullchain.pem"
+    if [ ! -f "$cert_src" ]; then
+        cert_src="${le_dir}/cert.pem"
+    fi
+
+    local backend
+    backend=$(detect_vpn_backend)
+
+    if [ -d /etc/swanctl ] || [ "$backend" = "swanctl" ]; then
+        mkdir -p /etc/swanctl/x509 /etc/swanctl/x509ca /etc/swanctl/private
+        cp "$cert_src" /etc/swanctl/x509/cert.pem
+        cp "${le_dir}/privkey.pem" /etc/swanctl/private/privkey.pem
+        _split_pem_chain "${le_dir}/chain.pem" /etc/swanctl/x509ca
+        chmod 600 /etc/swanctl/private/privkey.pem 2>/dev/null || true
+        chmod 644 /etc/swanctl/x509/cert.pem /etc/swanctl/x509ca/* 2>/dev/null || true
+    fi
+
+    if [ -d /etc/ipsec.d ] || [ -f /etc/ipsec.conf ]; then
+        mkdir -p /etc/ipsec.d/certs /etc/ipsec.d/cacerts /etc/ipsec.d/private
+        cp "$cert_src" /etc/ipsec.d/certs/cert.pem
+        cp "${le_dir}/privkey.pem" /etc/ipsec.d/private/privkey.pem
+        _split_pem_chain "${le_dir}/chain.pem" /etc/ipsec.d/cacerts
+        chmod 600 /etc/ipsec.d/private/privkey.pem 2>/dev/null || true
+        chmod 644 /etc/ipsec.d/certs/cert.pem /etc/ipsec.d/cacerts/* 2>/dev/null || true
+    fi
+}
+
+write_certbot_deploy_hook() {
+    mkdir -p /etc/letsencrypt/renewal-hooks/deploy
+    cat > /etc/letsencrypt/renewal-hooks/deploy/strongswan.sh << 'RENEW_EOF'
+#!/usr/bin/env bash
+split_chain() {
+    local src="$1"
+    local dest_dir="$2"
+    rm -f "${dest_dir}"/* 2>/dev/null || true
+    if [ -f "$src" ]; then
+        python3 - "$src" "$dest_dir" << 'PY_EOF' 2>/dev/null || cp "$src" "${dest_dir}/chain.pem"
+import os, re, sys
+src, dest_dir = sys.argv[1], sys.argv[2]
+with open(src, "r") as f:
+    text = f.read()
+certs = re.findall(r"-----BEGIN CERTIFICATE-----.*?-----END CERTIFICATE-----", text, re.DOTALL)
+if certs:
+    for i, c in enumerate(certs):
+        with open(os.path.join(dest_dir, f"chain_{i}.pem"), "w") as out:
+            out.write(c.strip() + "\n")
+else:
+    with open(os.path.join(dest_dir, "chain.pem"), "w") as out:
+        out.write(text)
+PY_EOF
+    fi
+}
+
+for domain_dir in /etc/letsencrypt/live/*; do
+    if [ -d "$domain_dir" ] && { [ -f "$domain_dir/fullchain.pem" ] || [ -f "$domain_dir/cert.pem" ]; }; then
+        cert_src="$domain_dir/fullchain.pem"
+        [ -f "$cert_src" ] || cert_src="$domain_dir/cert.pem"
+
+        if [ -d /etc/swanctl ]; then
+            mkdir -p /etc/swanctl/x509 /etc/swanctl/x509ca /etc/swanctl/private
+            cp "$cert_src" /etc/swanctl/x509/cert.pem
+            cp "$domain_dir/privkey.pem" /etc/swanctl/private/privkey.pem
+            split_chain "$domain_dir/chain.pem" /etc/swanctl/x509ca
+            chmod 600 /etc/swanctl/private/privkey.pem 2>/dev/null || true
+            chmod 644 /etc/swanctl/x509/cert.pem /etc/swanctl/x509ca/* 2>/dev/null || true
+        fi
+
+        if [ -d /etc/ipsec.d ] || [ -f /etc/ipsec.conf ]; then
+            mkdir -p /etc/ipsec.d/certs /etc/ipsec.d/cacerts /etc/ipsec.d/private
+            cp "$cert_src" /etc/ipsec.d/certs/cert.pem
+            cp "$domain_dir/privkey.pem" /etc/ipsec.d/private/privkey.pem
+            split_chain "$domain_dir/chain.pem" /etc/ipsec.d/cacerts
+            chmod 600 /etc/ipsec.d/private/privkey.pem 2>/dev/null || true
+            chmod 644 /etc/ipsec.d/certs/cert.pem /etc/ipsec.d/cacerts/* 2>/dev/null || true
+        fi
+
+        if command -v swanctl >/dev/null 2>&1 && [ -f /etc/swanctl/conf.d/ikev2-vpn.conf ]; then
+            swanctl --load-creds --clear --noprompt 2>/dev/null || true
+            swanctl --load-conns --noprompt 2>/dev/null || true
+        else
+            ipsec rereadall 2>/dev/null || true
+            ipsec restart 2>/dev/null || systemctl restart strongswan-starter.service 2>/dev/null || systemctl restart strongswan.service 2>/dev/null || true
+        fi
+        systemctl reload nginx 2>/dev/null || true
+        break
+    fi
+done
+RENEW_EOF
+    chmod +x /etc/letsencrypt/renewal-hooks/deploy/strongswan.sh
+}
+
+generate_swanctl_config() {
+    local domain="$1"
+    mkdir -p "${SWANCTL_CONF_DIR}"
+    cat > "${SWANCTL_CONF_PATH}" << CONF_EOF
+connections {
+    ikev2-vpn {
+        version = 2
+        send_cert = always
+        unique = never
+        dpd_delay = 30s
+        dpd_timeout = 120s
+        rekey_time = 0s
+        proposals = aes256gcm16-prfsha384-ecp384,aes256gcm16-prfsha256-ecp256,aes256gcm16-prfsha256-x25519,aes256gcm16-prfsha256-modp2048,aes256-sha256-modp2048,aes256-sha1-modp2048,aes128-sha256-modp2048,aes128-sha1-modp2048,aes256-sha256-modp1024,aes256-sha1-modp1024
+        pools = ikev2-pool
+
+        local {
+            auth = pubkey
+            certs = cert.pem
+            id = ${domain}
+        }
+
+        remote {
+            auth = eap-mschapv2
+            eap_id = %any
+        }
+
+        children {
+            ikev2-vpn {
+                local_ts = 0.0.0.0/0
+                dpd_action = clear
+                esp_proposals = aes256gcm16-ecp384,aes256gcm16-ecp256,aes256gcm16-x25519,aes256gcm16-modp2048,aes256gcm16,aes256-sha256-modp2048,aes256-sha256,aes256-sha1,aes128-sha256,aes128-sha1
+            }
+        }
+    }
+}
+
+pools {
+    ikev2-pool {
+        addrs = 10.10.10.0/24
+        dns = 1.1.1.1, 8.8.8.8
+    }
+}
+CONF_EOF
+
+    if [ ! -f "${SWANCTL_SECRETS_PATH}" ]; then
+        cat > "${SWANCTL_SECRETS_PATH}" << 'SEC_EOF'
+secrets {
+}
+SEC_EOF
+        chmod 600 "${SWANCTL_SECRETS_PATH}"
+    fi
+}
+
+manage_vpn_service() {
+    local action="$1"
+    local backend
+    backend=$(detect_vpn_backend)
+
+    if [ "$backend" = "swanctl" ]; then
+        if [ "$action" = "enable" ]; then
+            systemctl enable strongswan.service 2>/dev/null || systemctl enable strongswan-swanctl.service 2>/dev/null || true
+            return 0
+        fi
+        systemctl "$action" strongswan.service 2>/dev/null || systemctl "$action" strongswan-swanctl.service 2>/dev/null || true
+        if [ "$action" = "start" ] || [ "$action" = "restart" ]; then
+            sleep 1
+            swanctl --load-all --noprompt 2>/dev/null || true
+        fi
+    else
+        if [ "$action" = "enable" ]; then
+            systemctl enable strongswan-starter.service 2>/dev/null || systemctl enable strongswan.service 2>/dev/null || true
+            return 0
+        fi
+        systemctl "$action" strongswan-starter.service 2>/dev/null || systemctl "$action" strongswan.service 2>/dev/null || ipsec "$action" 2>/dev/null || true
+    fi
+}
+
 generate_nginx_config() {
     local domain="$1"
     local port="${2:-443}"
@@ -130,6 +381,9 @@ generate_nginx_config() {
         redirect_port=":${port}"
     fi
 
+    local listen_ssl_block
+    listen_ssl_block=$(nginx_http2_listen_block "$port")
+
     cat > /etc/nginx/sites-available/ike-ui << NGINX_EOF
 server {
     listen 80;
@@ -138,7 +392,7 @@ server {
 }
 
 server {
-    listen ${port} ssl http2;
+${listen_ssl_block}
     server_name ${domain};
 
     client_max_body_size 50M;
@@ -610,8 +864,11 @@ apply_firewall() {
     iptables -C FORWARD -s 10.10.10.0/24 -j ACCEPT 2>/dev/null || \
         iptables -A FORWARD -s 10.10.10.0/24 -j ACCEPT
 
-    iptables -C FORWARD -d 10.10.10.0/24 -m state --state RELATED,ESTABLISHED -j ACCEPT 2>/dev/null || \
-        iptables -A FORWARD -d 10.10.10.0/24 -m state --state RELATED,ESTABLISHED -j ACCEPT
+    if ! iptables -C FORWARD -d 10.10.10.0/24 -m conntrack --ctstate RELATED,ESTABLISHED -j ACCEPT 2>/dev/null; then
+        iptables -A FORWARD -d 10.10.10.0/24 -m conntrack --ctstate RELATED,ESTABLISHED -j ACCEPT 2>/dev/null || \
+            iptables -C FORWARD -d 10.10.10.0/24 -m state --state RELATED,ESTABLISHED -j ACCEPT 2>/dev/null || \
+            iptables -A FORWARD -d 10.10.10.0/24 -m state --state RELATED,ESTABLISHED -j ACCEPT 2>/dev/null || true
+    fi
 
     iptables -t mangle -C FORWARD -p tcp -m tcp --tcp-flags SYN,RST SYN -j TCPMSS --set-mss 1360 2>/dev/null || \
         iptables -t mangle -A FORWARD -p tcp -m tcp --tcp-flags SYN,RST SYN -j TCPMSS --set-mss 1360
@@ -766,7 +1023,8 @@ install_all() {
     export DEBIAN_FRONTEND=noninteractive
     apt-get update -y
     apt-get install -y \
-        strongswan \
+        charon-systemd \
+        strongswan-swanctl \
         strongswan-pki \
         libcharon-extra-plugins \
         libcharon-extauth-plugins \
@@ -781,6 +1039,9 @@ install_all() {
         curl \
         git \
         iptables
+
+    # Prevent legacy strongswan-starter daemon from conflicting with charon-systemd on UDP 500/4500
+    systemctl disable --now strongswan-starter.service 2>/dev/null || true
 
     setup_cli_shortcut
 
@@ -801,111 +1062,17 @@ install_all() {
     fi
 
     echo -e "${CYAN}[3/7] Setting up certificates and auto-renewal hook...${NC}"
-    mkdir -p /etc/ipsec.d/certs /etc/ipsec.d/cacerts /etc/ipsec.d/private
-    if [ -f "/etc/letsencrypt/live/${DOMAIN}/fullchain.pem" ]; then
-        cp "/etc/letsencrypt/live/${DOMAIN}/fullchain.pem" /etc/ipsec.d/certs/cert.pem
-    else
-        cp "/etc/letsencrypt/live/${DOMAIN}/cert.pem" /etc/ipsec.d/certs/cert.pem
-    fi
-    cp "/etc/letsencrypt/live/${DOMAIN}/privkey.pem" /etc/ipsec.d/private/privkey.pem
-    rm -f /etc/ipsec.d/cacerts/*
-    if [ -f "/etc/letsencrypt/live/${DOMAIN}/chain.pem" ]; then
-        python3 -c "
-import re
-with open('/etc/letsencrypt/live/${DOMAIN}/chain.pem', 'r') as f:
-    text = f.read()
-certs = re.findall(r'-----BEGIN CERTIFICATE-----.*?-----END CERTIFICATE-----', text, re.DOTALL)
-if certs:
-    for i, c in enumerate(certs):
-        with open(f'/etc/ipsec.d/cacerts/chain_{i}.pem', 'w') as out:
-            out.write(c.strip() + '\n')
-else:
-    with open('/etc/ipsec.d/cacerts/chain.pem', 'w') as out:
-        out.write(text)
-" 2>/dev/null || cp "/etc/letsencrypt/live/${DOMAIN}/chain.pem" /etc/ipsec.d/cacerts/chain.pem
-    fi
+    deploy_vpn_certs "$DOMAIN"
+    write_certbot_deploy_hook
 
-    chmod 600 /etc/ipsec.d/private/privkey.pem
-    chmod 644 /etc/ipsec.d/certs/cert.pem /etc/ipsec.d/cacerts/* 2>/dev/null || true
-
-    mkdir -p /etc/letsencrypt/renewal-hooks/deploy
-    cat > /etc/letsencrypt/renewal-hooks/deploy/strongswan.sh << 'RENEW_EOF'
-#!/usr/bin/env bash
-for domain_dir in /etc/letsencrypt/live/*; do
-    if [ -d "$domain_dir" ] && { [ -f "$domain_dir/fullchain.pem" ] || [ -f "$domain_dir/cert.pem" ]; }; then
-        if [ -f "$domain_dir/fullchain.pem" ]; then
-            cp "$domain_dir/fullchain.pem" /etc/ipsec.d/certs/cert.pem
-        else
-            cp "$domain_dir/cert.pem" /etc/ipsec.d/certs/cert.pem
-        fi
-        cp "$domain_dir/privkey.pem" /etc/ipsec.d/private/privkey.pem
-        rm -f /etc/ipsec.d/cacerts/*
-        if [ -f "$domain_dir/chain.pem" ]; then
-            python3 -c "
-import re
-with open('$domain_dir/chain.pem', 'r') as f:
-    text = f.read()
-certs = re.findall(r'-----BEGIN CERTIFICATE-----.*?-----END CERTIFICATE-----', text, re.DOTALL)
-if certs:
-    for i, c in enumerate(certs):
-        with open(f'/etc/ipsec.d/cacerts/chain_{i}.pem', 'w') as out:
-            out.write(c.strip() + '\n')
-else:
-    with open('/etc/ipsec.d/cacerts/chain.pem', 'w') as out:
-        out.write(text)
-" 2>/dev/null || cp "$domain_dir/chain.pem" /etc/ipsec.d/cacerts/chain.pem
-        fi
-        chmod 600 /etc/ipsec.d/private/privkey.pem
-        chmod 644 /etc/ipsec.d/certs/cert.pem /etc/ipsec.d/cacerts/* 2>/dev/null || true
-        ipsec rereadall 2>/dev/null || true
-        ipsec restart 2>/dev/null || systemctl restart strongswan-starter.service 2>/dev/null || systemctl restart strongswan.service 2>/dev/null || true
-        systemctl reload nginx 2>/dev/null || true
-        break
-    fi
-done
-RENEW_EOF
-    chmod +x /etc/letsencrypt/renewal-hooks/deploy/strongswan.sh
-
-    echo -e "${CYAN}[4/7] Generating StrongSwan configs...${NC}"
-    cat > /etc/ipsec.conf << CONF_EOF
-config setup
-    charondebug="ike 1, knl 1, cfg 0"
-    uniqueids=never
-
-conn %default
-    keyexchange=ikev2
-    ike=aes256gcm16-prfsha384-ecp384,aes256gcm16-prfsha256-ecp256,aes256-sha256-modp2048,aes256-sha1-modp2048,aes256-sha1-modp1024,aes128-sha1-modp1024,3des-sha1-modp1024!
-    esp=aes256gcm16-ecp384,aes256gcm16,aes256-sha256,aes256-sha1,aes128-sha256,aes128-sha1,3des-sha1!
-    dpdaction=clear
-    dpddelay=30s
-    dpdtimeout=120s
-
-conn ikev2-vpn
-    auto=add
-    left=%any
-    leftid=@${DOMAIN}
-    leftcert=cert.pem
-    leftsendcert=always
-    leftsubnet=0.0.0.0/0
-    right=%any
-    rightid=%any
-    rightauth=eap-mschapv2
-    rightsourceip=10.10.10.0/24
-    rightdns=1.1.1.1,8.8.8.8
-    rightsendcert=never
-    eap_identity=%identity
-CONF_EOF
+    echo -e "${CYAN}[4/7] Generating StrongSwan (swanctl) configs...${NC}"
+    configure_strongswan_plugins
+    generate_swanctl_config "$DOMAIN"
 
     mkdir -p "${DB_DIR}"
     chmod 700 "${DB_DIR}" 2>/dev/null || true
     if [ -f "${DB_PATH}" ]; then
         chmod 600 "${DB_PATH}" 2>/dev/null || true
-    fi
-    if [ ! -f "${SECRETS_PATH}" ]; then
-        cat > "${SECRETS_PATH}" << 'SEC_EOF'
-: RSA privkey.pem
-SEC_EOF
-        chmod 600 "${SECRETS_PATH}"
     fi
 
     echo -e "${CYAN}[5/7] Configuring network, forwarding and firewall rules...${NC}"
@@ -943,7 +1110,7 @@ RULES_EOF
     "${INSTALL_DIR}/venv/bin/pip" install -r "${INSTALL_DIR}/panel/requirements.txt" >/dev/null
     install_sing_box
 
-    SERVER_DOMAIN="${DOMAIN}" DB_PATH="${DB_PATH}" SECRETS_PATH="${SECRETS_PATH}" SECRET_KEY_PATH="${SECRET_KEY_PATH}" \
+    SERVER_DOMAIN="${DOMAIN}" DB_PATH="${DB_PATH}" SECRETS_PATH="${SECRETS_PATH}" SWANCTL_SECRETS_PATH="${SWANCTL_SECRETS_PATH}" SECRET_KEY_PATH="${SECRET_KEY_PATH}" \
     ADMIN_USER="${ADMIN_USER}" ADMIN_PASS="${ADMIN_PASS}" PANEL_PORT="${PANEL_PORT}" PANEL_PATH="${PANEL_PATH}" \
     "${INSTALL_DIR}/venv/bin/python" -c "
 import os, sys
@@ -982,12 +1149,12 @@ conn.commit()
 
 conn.close()
 app.sync_ipsec_secrets()
-" 2>/dev/null
+"
 
     cat > /etc/systemd/system/ike-ui.service << SERVICE_EOF
 [Unit]
 Description=IKE-UI Management Panel
-After=network.target strongswan-starter.service strongswan.service
+After=network.target strongswan.service strongswan-starter.service
 
 [Service]
 Type=simple
@@ -996,6 +1163,7 @@ WorkingDirectory=${INSTALL_DIR}/panel
 Environment="SERVER_DOMAIN=${DOMAIN}"
 Environment="DB_PATH=${DB_PATH}"
 Environment="SECRETS_PATH=${SECRETS_PATH}"
+Environment="SWANCTL_SECRETS_PATH=${SWANCTL_SECRETS_PATH}"
 Environment="SECRET_KEY_PATH=${SECRET_KEY_PATH}"
 Environment="HOME=${INSTALL_DIR}"
 ExecStart=${INSTALL_DIR}/venv/bin/gunicorn --workers 2 --threads 8 --worker-class gthread --worker-connections 1000 --timeout 30 --graceful-timeout 2 -b 127.0.0.1:8000 app:app
@@ -1005,7 +1173,7 @@ TimeoutStopSec=5s
 PrivateTmp=true
 ProtectHome=true
 ProtectSystem=strict
-ReadWritePaths=${INSTALL_DIR} ${DB_DIR} /etc/ipsec.secrets /etc/nginx/sites-available /etc/nginx/sites-enabled
+ReadWritePaths=${INSTALL_DIR} ${DB_DIR} -${SWANCTL_CONF_DIR} -/etc/ipsec.secrets /etc/nginx/sites-available /etc/nginx/sites-enabled
 NoNewPrivileges=true
 CapabilityBoundingSet=CAP_NET_ADMIN CAP_DAC_OVERRIDE CAP_KILL
 ProtectKernelModules=true
@@ -1025,11 +1193,15 @@ SERVICE_EOF
     generate_nginx_config "$DOMAIN" "$PANEL_PORT" "$PANEL_PATH"
 
     systemctl daemon-reload
-    systemctl enable strongswan-starter.service 2>/dev/null || systemctl enable strongswan.service 2>/dev/null || true
+    manage_vpn_service enable
     systemctl enable ike-ui.service
     systemctl enable nginx.service
 
-    systemctl restart strongswan-starter.service 2>/dev/null || systemctl restart strongswan.service 2>/dev/null || ipsec restart 2>/dev/null || true
+    manage_vpn_service restart
+    if ! systemctl is-active --quiet strongswan.service 2>/dev/null && ! systemctl is-active --quiet strongswan-starter.service 2>/dev/null; then
+        echo -e "${YELLOW}[!] Warning: StrongSwan service did not report active state.${NC}"
+        echo -e "${YELLOW}    Check logs with: journalctl -u strongswan -u strongswan-starter -n 50${NC}"
+    fi
     systemctl restart ike-ui.service
     systemctl restart nginx.service
 
@@ -1273,69 +1445,19 @@ app.set_system_config('last_update_check', '0')
 "
     echo -e "${GREEN}[+] Database schema verified and updated.${NC}"
 
+    configure_strongswan_plugins
+
     local cur_dom
     cur_dom=$(get_current_domain)
     if [ -n "$cur_dom" ] && [ -d "/etc/letsencrypt/live/${cur_dom}" ]; then
-        mkdir -p /etc/ipsec.d/certs /etc/ipsec.d/cacerts /etc/ipsec.d/private
-        if [ -f "/etc/letsencrypt/live/${cur_dom}/fullchain.pem" ]; then
-            cp "/etc/letsencrypt/live/${cur_dom}/fullchain.pem" /etc/ipsec.d/certs/cert.pem
-        fi
-        rm -f /etc/ipsec.d/cacerts/*
-        if [ -f "/etc/letsencrypt/live/${cur_dom}/chain.pem" ]; then
-            python3 -c "
-import re
-with open('/etc/letsencrypt/live/${cur_dom}/chain.pem', 'r') as f:
-    text = f.read()
-certs = re.findall(r'-----BEGIN CERTIFICATE-----.*?-----END CERTIFICATE-----', text, re.DOTALL)
-if certs:
-    for i, c in enumerate(certs):
-        with open(f'/etc/ipsec.d/cacerts/chain_{i}.pem', 'w') as out:
-            out.write(c.strip() + '\n')
-else:
-    with open('/etc/ipsec.d/cacerts/chain.pem', 'w') as out:
-        out.write(text)
-" 2>/dev/null || cp "/etc/letsencrypt/live/${cur_dom}/chain.pem" /etc/ipsec.d/cacerts/chain.pem
-        fi
-        chmod 600 /etc/ipsec.d/private/privkey.pem 2>/dev/null || true
-        chmod 644 /etc/ipsec.d/certs/cert.pem /etc/ipsec.d/cacerts/* 2>/dev/null || true
-        ipsec rereadall 2>/dev/null || true
-
-        mkdir -p /etc/letsencrypt/renewal-hooks/deploy
-        cat > /etc/letsencrypt/renewal-hooks/deploy/strongswan.sh << 'RENEW_EOF'
-#!/usr/bin/env bash
-for domain_dir in /etc/letsencrypt/live/*; do
-    if [ -d "$domain_dir" ] && { [ -f "$domain_dir/fullchain.pem" ] || [ -f "$domain_dir/cert.pem" ]; }; then
-        if [ -f "$domain_dir/fullchain.pem" ]; then
-            cp "$domain_dir/fullchain.pem" /etc/ipsec.d/certs/cert.pem
+        deploy_vpn_certs "$cur_dom"
+        write_certbot_deploy_hook
+        if [ "$(detect_vpn_backend)" = "swanctl" ]; then
+            swanctl --load-creds --clear --noprompt 2>/dev/null || true
+            swanctl --load-conns --noprompt 2>/dev/null || true
         else
-            cp "$domain_dir/cert.pem" /etc/ipsec.d/certs/cert.pem
+            ipsec rereadall 2>/dev/null || true
         fi
-        cp "$domain_dir/privkey.pem" /etc/ipsec.d/private/privkey.pem
-        rm -f /etc/ipsec.d/cacerts/*
-        if [ -f "$domain_dir/chain.pem" ]; then
-            python3 -c "
-import re
-with open('$domain_dir/chain.pem', 'r') as f:
-    text = f.read()
-certs = re.findall(r'-----BEGIN CERTIFICATE-----.*?-----END CERTIFICATE-----', text, re.DOTALL)
-if certs:
-    for i, c in enumerate(certs):
-        with open(f'/etc/ipsec.d/cacerts/chain_{i}.pem', 'w') as out:
-            out.write(c.strip() + '\n')
-else:
-    with open('/etc/ipsec.d/cacerts/chain.pem', 'w') as out:
-        out.write(text)
-" 2>/dev/null || cp "$domain_dir/chain.pem" /etc/ipsec.d/cacerts/chain.pem
-        fi
-        chmod 600 /etc/ipsec.d/private/privkey.pem
-        chmod 644 /etc/ipsec.d/certs/cert.pem /etc/ipsec.d/cacerts/* 2>/dev/null || true
-        ipsec rereadall 2>/dev/null || true
-        systemctl reload nginx 2>/dev/null || true
-        break
-    fi
-done
-RENEW_EOF
-        chmod +x /etc/letsencrypt/renewal-hooks/deploy/strongswan.sh
     fi
 
     echo -e "${CYAN}[4/4] Updating Nginx configuration and restarting services...${NC}"
@@ -1382,8 +1504,17 @@ RENEW_EOF
         if ! grep -q "PrivateTmp=" /etc/systemd/system/ike-ui.service; then
             sed -i '/TimeoutStopSec=/a PrivateTmp=true' /etc/systemd/system/ike-ui.service
         fi
+        if ! grep -q "SWANCTL_SECRETS_PATH=" /etc/systemd/system/ike-ui.service; then
+            sed -i '/SECRETS_PATH=/a Environment="SWANCTL_SECRETS_PATH=/etc/swanctl/conf.d/secrets.conf"' /etc/systemd/system/ike-ui.service
+        fi
         if ! grep -q "ProtectSystem=" /etc/systemd/system/ike-ui.service; then
-            sed -i '/PrivateTmp=/a ProtectHome=true\nProtectSystem=strict\nReadWritePaths=/opt/ike-ui /etc/strongswan-panel /etc/ipsec.secrets /etc/nginx/sites-available /etc/nginx/sites-enabled\nNoNewPrivileges=true\nCapabilityBoundingSet=CAP_NET_ADMIN CAP_DAC_OVERRIDE CAP_KILL\nProtectKernelModules=true\nProtectKernelTunables=true\nProtectControlGroups=true\nProtectKernelLogs=true\nRestrictRealtime=true\nLockPersonality=true' /etc/systemd/system/ike-ui.service
+            sed -i '/PrivateTmp=/a ProtectHome=true\nProtectSystem=strict\nReadWritePaths=/opt/ike-ui /etc/strongswan-panel -/etc/swanctl/conf.d -/etc/ipsec.secrets /etc/nginx/sites-available /etc/nginx/sites-enabled\nNoNewPrivileges=true\nCapabilityBoundingSet=CAP_NET_ADMIN CAP_DAC_OVERRIDE CAP_KILL\nProtectKernelModules=true\nProtectKernelTunables=true\nProtectControlGroups=true\nProtectKernelLogs=true\nRestrictRealtime=true\nLockPersonality=true' /etc/systemd/system/ike-ui.service
+        else
+            sed -i 's| /etc/ipsec.secrets| -/etc/ipsec.secrets|g' /etc/systemd/system/ike-ui.service
+            sed -i 's| --/etc/ipsec.secrets| -/etc/ipsec.secrets|g' /etc/systemd/system/ike-ui.service
+            if ! grep -q "/etc/swanctl/conf.d" /etc/systemd/system/ike-ui.service; then
+                sed -i 's|^ReadWritePaths=.*|& -/etc/swanctl/conf.d|' /etc/systemd/system/ike-ui.service
+            fi
         fi
     fi
     systemctl daemon-reload
@@ -1420,7 +1551,7 @@ RENEW_EOF
 
 start_services() {
     echo -e "${YELLOW}[*] Starting all services...${NC}"
-    systemctl start strongswan-starter 2>/dev/null || systemctl start strongswan 2>/dev/null || ipsec start 2>/dev/null || true
+    manage_vpn_service start
     systemctl start ike-ui 2>/dev/null || systemctl start ikev2-panel 2>/dev/null || true
     systemctl start nginx
     echo -e "${GREEN}[+] All services started.${NC}"
@@ -1430,13 +1561,13 @@ stop_services() {
     echo -e "${YELLOW}[*] Stopping all services...${NC}"
     systemctl stop ike-ui 2>/dev/null || systemctl stop ikev2-panel 2>/dev/null || true
     systemctl stop nginx
-    systemctl stop strongswan-starter 2>/dev/null || systemctl stop strongswan 2>/dev/null || ipsec stop 2>/dev/null || true
+    manage_vpn_service stop
     echo -e "${GREEN}[+] All services stopped.${NC}"
 }
 
 restart_services() {
     echo -e "${YELLOW}[*] Restarting all services...${NC}"
-    systemctl restart strongswan-starter 2>/dev/null || systemctl restart strongswan 2>/dev/null || ipsec restart 2>/dev/null || true
+    manage_vpn_service restart
     systemctl restart ike-ui 2>/dev/null || systemctl restart ikev2-panel 2>/dev/null || true
     systemctl restart nginx
     echo -e "${GREEN}[+] All services restarted successfully.${NC}"
@@ -1445,7 +1576,13 @@ restart_services() {
 check_status() {
     show_banner
     echo -e "${CYAN}=== StrongSwan IPsec VPN Status ===${NC}"
-    ipsec statusall 2>/dev/null || true
+    if [ "$(detect_vpn_backend)" = "swanctl" ]; then
+        swanctl --stats 2>/dev/null || true
+        echo ""
+        swanctl --list-sas 2>/dev/null || true
+    else
+        ipsec statusall 2>/dev/null || true
+    fi
     echo ""
     echo -e "${CYAN}=== IKE-UI Panel Status ===${NC}"
     systemctl status ike-ui --no-pager -l 2>/dev/null || systemctl status ikev2-panel --no-pager -l 2>/dev/null || true
@@ -1798,33 +1935,13 @@ change_server_domain() {
     fi
 
     echo -e "${CYAN}[3/5] Updating certificate files for StrongSwan...${NC}"
-    mkdir -p /etc/ipsec.d/certs /etc/ipsec.d/cacerts /etc/ipsec.d/private
-    if [ -f "/etc/letsencrypt/live/${NEW_DOMAIN}/fullchain.pem" ]; then
-        cp "/etc/letsencrypt/live/${NEW_DOMAIN}/fullchain.pem" /etc/ipsec.d/certs/cert.pem
-    else
-        cp "/etc/letsencrypt/live/${NEW_DOMAIN}/cert.pem" /etc/ipsec.d/certs/cert.pem
-    fi
-    cp "/etc/letsencrypt/live/${NEW_DOMAIN}/privkey.pem" /etc/ipsec.d/private/privkey.pem
-    rm -f /etc/ipsec.d/cacerts/*
-    if [ -f "/etc/letsencrypt/live/${NEW_DOMAIN}/chain.pem" ]; then
-        python3 -c "
-import re
-with open('/etc/letsencrypt/live/${NEW_DOMAIN}/chain.pem', 'r') as f:
-    text = f.read()
-certs = re.findall(r'-----BEGIN CERTIFICATE-----.*?-----END CERTIFICATE-----', text, re.DOTALL)
-if certs:
-    for i, c in enumerate(certs):
-        with open(f'/etc/ipsec.d/cacerts/chain_{i}.pem', 'w') as out:
-            out.write(c.strip() + '\n')
-else:
-    with open('/etc/ipsec.d/cacerts/chain.pem', 'w') as out:
-        out.write(text)
-" 2>/dev/null || cp "/etc/letsencrypt/live/${NEW_DOMAIN}/chain.pem" /etc/ipsec.d/cacerts/chain.pem
-    fi
-    chmod 600 /etc/ipsec.d/private/privkey.pem
-    chmod 644 /etc/ipsec.d/certs/cert.pem /etc/ipsec.d/cacerts/* 2>/dev/null || true
+    deploy_vpn_certs "$NEW_DOMAIN"
+    write_certbot_deploy_hook
 
     echo -e "${CYAN}[4/5] Updating StrongSwan, Systemd, and Nginx configurations...${NC}"
+    if [ -f "${SWANCTL_CONF_PATH}" ]; then
+        sed -i -E "s|^([[:space:]]*id[[:space:]]*=[[:space:]]*).*|\\1${NEW_DOMAIN}|" "${SWANCTL_CONF_PATH}"
+    fi
     if [ -f /etc/ipsec.conf ]; then
         sed -i "s|leftid=@.*|leftid=@${NEW_DOMAIN}|g" /etc/ipsec.conf
     fi
@@ -1839,7 +1956,7 @@ else:
 
     echo -e "${CYAN}[5/5] Restarting services...${NC}"
     systemctl daemon-reload
-    systemctl restart strongswan-starter.service 2>/dev/null || systemctl restart strongswan.service 2>/dev/null || ipsec restart 2>/dev/null || true
+    manage_vpn_service restart
     systemctl restart ike-ui.service
     systemctl restart nginx.service
 
@@ -1922,6 +2039,12 @@ uninstall_all() {
 
     rm -f /etc/nginx/sites-enabled/ike-ui /etc/nginx/sites-available/ike-ui
     systemctl reload nginx 2>/dev/null || true
+
+    if [ -f "${SWANCTL_CONF_PATH}" ] || [ -f "${SWANCTL_SECRETS_PATH}" ]; then
+        rm -f "${SWANCTL_CONF_PATH}" "${SWANCTL_SECRETS_PATH}"
+        swanctl --load-all --clear --noprompt 2>/dev/null || true
+        systemctl stop strongswan.service 2>/dev/null || true
+    fi
 
     rm -rf "$INSTALL_DIR"
     rm -f "$BIN_PATH" "$ALT_BIN_PATH"

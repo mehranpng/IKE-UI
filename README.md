@@ -9,7 +9,7 @@
 </p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/Release-v1.11.3-7452ff?style=flat-square" alt="Version 1.11.3" />
+  <img src="https://img.shields.io/badge/Release-v1.11.4-7452ff?style=flat-square" alt="Version 1.11.4" />
   <img src="https://img.shields.io/badge/VPN-IKEv2%20%2F%20IPsec-blue?style=flat-square" alt="IKEv2 VPN" />
   <img src="https://img.shields.io/badge/SSL-Let's%20Encrypt%20Auto-brightgreen?style=flat-square" alt="Let's Encrypt" />
   <img src="https://img.shields.io/badge/OS-Ubuntu%20%2F%20Debian-orange?style=flat-square" alt="Ubuntu / Debian" />
@@ -37,7 +37,7 @@ It utilizes EAP-MSCHAPv2 authentication, allowing native client connections on i
 
 Before installing, ensure the system meets the following requirements:
 
-1. **Linux Server:** Ubuntu 20.04 / 22.04 / 24.04 or Debian 11 / 12 with root or sudo access.
+1. **Linux Server:** Ubuntu 20.04 / 22.04 / 24.04 / 26.04 or Debian 11 / 12 / 13 with root or sudo access.
 
 2. **Domain / Subdomain:** A domain (e.g., `vpn.example.com`) with a DNS A record pointing to the server's public IP address.
 
