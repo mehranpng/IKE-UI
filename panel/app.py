@@ -89,7 +89,7 @@ def get_persistent_secret_key():
 
 get_secret_key = get_persistent_secret_key
 
-APP_VERSION = "1.12.0"
+APP_VERSION = "1.12.1"
 
 SUB_SESSION_LIFETIME = 3 * 24 * 3600
 
@@ -2583,9 +2583,24 @@ DNS_SHIELD_MODES = {
     "family": "94.140.14.15",
 }
 DNS_SHIELD_CHAIN = "IKE_DNS_SHIELD"
+DNS_SHIELD_FWD_CHAIN = "IKE_DNS_SHIELD_FWD"
+DNS_SHIELD_DOH_CHAIN = "IKE_DNS_BLOCK_DOH"
+DNS_SHIELD_DOH_IPS = (
+    "1.1.1.1", "1.0.0.1", "1.1.1.2", "1.0.0.2", "1.1.1.3", "1.0.0.3",
+    "8.8.8.8", "8.8.4.4",
+    "9.9.9.9", "149.112.112.112",
+    "208.67.222.222", "208.67.220.220",
+)
 dns_shield_lock = threading.Lock()
 _last_dns_shield_state = None
 _VIP_RE = re.compile(r"^10\.10\.10\.(\d{1,3})$")
+
+def _run_iptables(args, log_error=False):
+    res = subprocess.run(["iptables", *args], check=False, capture_output=True, text=True)
+    if log_error and res.returncode != 0:
+        err = (res.stderr or "").strip()
+        print(f"[!] iptables {' '.join(args)} failed ({res.returncode}): {err}", file=sys.stderr)
+    return res
 
 def normalize_dns_shield(val):
     s = str(val or "").strip().lower()
@@ -2593,14 +2608,20 @@ def normalize_dns_shield(val):
 
 def _clear_dns_shield_chain():
     for _ in range(10):
-        rm = subprocess.run(
-            ["iptables", "-t", "nat", "-D", "PREROUTING", "-s", "10.10.10.0/24", "-j", DNS_SHIELD_CHAIN],
-            check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL
-        )
+        rm = _run_iptables(["-t", "nat", "-D", "PREROUTING", "-s", "10.10.10.0/24", "-j", DNS_SHIELD_CHAIN])
         if rm.returncode != 0:
             break
-    subprocess.run(["iptables", "-t", "nat", "-F", DNS_SHIELD_CHAIN], check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-    subprocess.run(["iptables", "-t", "nat", "-X", DNS_SHIELD_CHAIN], check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    _run_iptables(["-t", "nat", "-F", DNS_SHIELD_CHAIN])
+    _run_iptables(["-t", "nat", "-X", DNS_SHIELD_CHAIN])
+
+    for _ in range(10):
+        rm = _run_iptables(["-D", "FORWARD", "-s", "10.10.10.0/24", "-j", DNS_SHIELD_FWD_CHAIN])
+        if rm.returncode != 0:
+            break
+    _run_iptables(["-F", DNS_SHIELD_FWD_CHAIN])
+    _run_iptables(["-X", DNS_SHIELD_FWD_CHAIN])
+    _run_iptables(["-F", DNS_SHIELD_DOH_CHAIN])
+    _run_iptables(["-X", DNS_SHIELD_DOH_CHAIN])
 
 def cleanup_dns_shield():
     global _last_dns_shield_state
@@ -2648,30 +2669,53 @@ def reconcile_dns_shield(online, users, force=False):
                 _last_dns_shield_state = {}
                 return
 
-            subprocess.run(["iptables", "-t", "nat", "-N", DNS_SHIELD_CHAIN], check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-            subprocess.run(["iptables", "-t", "nat", "-F", DNS_SHIELD_CHAIN], check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            # 1. NAT DNAT rules for UDP/TCP port 53 to AdGuard DNS
+            _run_iptables(["-t", "nat", "-N", DNS_SHIELD_CHAIN])
+            _run_iptables(["-t", "nat", "-F", DNS_SHIELD_CHAIN], log_error=True)
 
             for vip_str in sorted(desired.keys()):
                 dns_ip = desired[vip_str]
                 for proto in ("udp", "tcp"):
-                    subprocess.run(
+                    _run_iptables(
                         [
-                            "iptables", "-t", "nat", "-A", DNS_SHIELD_CHAIN,
+                            "-t", "nat", "-A", DNS_SHIELD_CHAIN,
                             "-s", f"{vip_str}/32", "-p", proto, "--dport", "53",
                             "-j", "DNAT", "--to-destination", f"{dns_ip}:53"
                         ],
-                        check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL
+                        log_error=True,
                     )
 
-            chk = subprocess.run(
-                ["iptables", "-t", "nat", "-C", "PREROUTING", "-s", "10.10.10.0/24", "-j", DNS_SHIELD_CHAIN],
-                check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL
-            )
+            chk = _run_iptables(["-t", "nat", "-C", "PREROUTING", "-s", "10.10.10.0/24", "-j", DNS_SHIELD_CHAIN])
             if chk.returncode != 0:
-                subprocess.run(
-                    ["iptables", "-t", "nat", "-I", "PREROUTING", "1", "-s", "10.10.10.0/24", "-j", DNS_SHIELD_CHAIN],
-                    check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL
+                _run_iptables(
+                    ["-t", "nat", "-I", "PREROUTING", "1", "-s", "10.10.10.0/24", "-j", DNS_SHIELD_CHAIN],
+                    log_error=True,
                 )
+
+            # 2. Filter table REJECT rules for DoT (853) and known public DoH IPs (443)
+            # Fail fast with REJECT so browsers/OSes immediately fall back to port 53.
+            _run_iptables(["-N", DNS_SHIELD_DOH_CHAIN])
+            _run_iptables(["-F", DNS_SHIELD_DOH_CHAIN], log_error=True)
+            _run_iptables(["-A", DNS_SHIELD_DOH_CHAIN, "-p", "tcp", "--dport", "853", "-j", "REJECT", "--reject-with", "tcp-reset"], log_error=True)
+            _run_iptables(["-A", DNS_SHIELD_DOH_CHAIN, "-p", "udp", "--dport", "853", "-j", "REJECT", "--reject-with", "icmp-port-unreachable"], log_error=True)
+            for doh_ip in DNS_SHIELD_DOH_IPS:
+                _run_iptables(["-A", DNS_SHIELD_DOH_CHAIN, "-d", f"{doh_ip}/32", "-p", "tcp", "--dport", "443", "-j", "REJECT", "--reject-with", "tcp-reset"], log_error=True)
+                _run_iptables(["-A", DNS_SHIELD_DOH_CHAIN, "-d", f"{doh_ip}/32", "-p", "udp", "--dport", "443", "-j", "REJECT", "--reject-with", "icmp-port-unreachable"], log_error=True)
+            _run_iptables(["-A", DNS_SHIELD_DOH_CHAIN, "-j", "RETURN"], log_error=True)
+
+            _run_iptables(["-N", DNS_SHIELD_FWD_CHAIN])
+            _run_iptables(["-F", DNS_SHIELD_FWD_CHAIN], log_error=True)
+            for vip_str in sorted(desired.keys()):
+                _run_iptables(["-A", DNS_SHIELD_FWD_CHAIN, "-s", f"{vip_str}/32", "-j", DNS_SHIELD_DOH_CHAIN], log_error=True)
+            _run_iptables(["-A", DNS_SHIELD_FWD_CHAIN, "-j", "RETURN"], log_error=True)
+
+            chk_fwd = _run_iptables(["-C", "FORWARD", "-s", "10.10.10.0/24", "-j", DNS_SHIELD_FWD_CHAIN])
+            if chk_fwd.returncode != 0:
+                _run_iptables(
+                    ["-I", "FORWARD", "1", "-s", "10.10.10.0/24", "-j", DNS_SHIELD_FWD_CHAIN],
+                    log_error=True,
+                )
+
             _last_dns_shield_state = dict(desired)
         except Exception as e:
             print(f"[!] Error reconciling DNS Shield: {e}", file=sys.stderr)

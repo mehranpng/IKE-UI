@@ -2,7 +2,7 @@
 set -e
 
 REPO_URL="https://github.com/mehranpng/IKE-UI.git"
-APP_VERSION="1.12.0"
+APP_VERSION="1.12.1"
 INSTALL_DIR="/opt/ike-ui"
 PANEL_DIR="${INSTALL_DIR}/panel"
 DB_DIR="/etc/strongswan-panel"
@@ -343,7 +343,7 @@ connections {
 pools {
     ikev2-pool {
         addrs = 10.10.10.0/24
-        dns = 1.1.1.1, 8.8.8.8
+        dns = 10.10.11.1, 10.10.11.2
     }
 }
 CONF_EOF
@@ -914,6 +914,18 @@ apply_firewall() {
     iptables -t nat -C POSTROUTING -s 10.10.10.0/24 -o "$NET_IFACE" -j MASQUERADE 2>/dev/null || \
         iptables -t nat -A POSTROUTING -s 10.10.10.0/24 -o "$NET_IFACE" -j MASQUERADE
 
+    # Fallback DNS DNAT for non-DoH-auto-upgrade pool DNS IPs (10.10.11.1 -> 1.1.1.1, 10.10.11.2 -> 8.8.8.8)
+    # IKE_DNS_SHIELD is inserted at PREROUTING 1, so users with ads_scam/family match first.
+    local pair virt_ip real_ip proto
+    for pair in "10.10.11.1:1.1.1.1" "10.10.11.2:8.8.8.8"; do
+        virt_ip="${pair%%:*}"
+        real_ip="${pair##*:}"
+        for proto in udp tcp; do
+            iptables -t nat -C PREROUTING -s 10.10.10.0/24 -d "${virt_ip}/32" -p "$proto" --dport 53 -j DNAT --to-destination "${real_ip}:53" 2>/dev/null || \
+                iptables -t nat -A PREROUTING -s 10.10.10.0/24 -d "${virt_ip}/32" -p "$proto" --dport 53 -j DNAT --to-destination "${real_ip}:53"
+        done
+    done
+
     # Drop traffic to cloud instance metadata service (IMDS)
     iptables -C FORWARD -s 10.10.10.0/24 -d 169.254.169.254/32 -j DROP 2>/dev/null || \
         iptables -I FORWARD 1 -s 10.10.10.0/24 -d 169.254.169.254/32 -j DROP
@@ -1252,7 +1264,7 @@ ProtectHome=true
 ProtectSystem=strict
 ReadWritePaths=${INSTALL_DIR} ${DB_DIR} -${SWANCTL_CONF_DIR} -/etc/ipsec.secrets /etc/nginx/sites-available /etc/nginx/sites-enabled
 NoNewPrivileges=true
-CapabilityBoundingSet=CAP_NET_ADMIN CAP_DAC_OVERRIDE CAP_KILL
+CapabilityBoundingSet=CAP_NET_ADMIN CAP_NET_RAW CAP_DAC_OVERRIDE CAP_KILL
 ProtectKernelModules=true
 ProtectKernelTunables=true
 ProtectControlGroups=true
@@ -1551,6 +1563,22 @@ app.set_system_config('last_update_check', '0')
     fi
 
     apply_firewall >/dev/null 2>&1 || true
+
+    # Migrate strongSwan/legacy IPsec DNS to non-DoH-auto-upgrade IPs (after fallback DNAT is active)
+    if [ -f "${SWANCTL_CONF_PATH}" ] && grep -q "dns = 1.1.1.1, 8.8.8.8" "${SWANCTL_CONF_PATH}" 2>/dev/null; then
+        sed -i 's|dns = 1\.1\.1\.1, 8\.8\.8\.8|dns = 10.10.11.1, 10.10.11.2|g' "${SWANCTL_CONF_PATH}"
+        if command -v swanctl >/dev/null 2>&1; then
+            swanctl --load-pools --noprompt 2>/dev/null || true
+            swanctl --load-conns --noprompt 2>/dev/null || true
+        fi
+    fi
+    if [ -f /etc/ipsec.conf ] && grep -q "rightdns=1.1.1.1,8.8.8.8" /etc/ipsec.conf 2>/dev/null; then
+        sed -i 's|rightdns=1\.1\.1\.1,8\.8\.8\.8|rightdns=10.10.11.1,10.10.11.2|g' /etc/ipsec.conf
+        if command -v ipsec >/dev/null 2>&1; then
+            ipsec update 2>/dev/null || true
+        fi
+    fi
+
     install_sing_box
 
     if [ -f /etc/sysctl.d/99-ikev2-vpn.conf ]; then
@@ -1585,12 +1613,15 @@ app.set_system_config('last_update_check', '0')
             sed -i '/SECRETS_PATH=/a Environment="SWANCTL_SECRETS_PATH=/etc/swanctl/conf.d/secrets.conf"' /etc/systemd/system/ike-ui.service
         fi
         if ! grep -q "ProtectSystem=" /etc/systemd/system/ike-ui.service; then
-            sed -i '/PrivateTmp=/a ProtectHome=true\nProtectSystem=strict\nReadWritePaths=/opt/ike-ui /etc/strongswan-panel -/etc/swanctl/conf.d -/etc/ipsec.secrets /etc/nginx/sites-available /etc/nginx/sites-enabled\nNoNewPrivileges=true\nCapabilityBoundingSet=CAP_NET_ADMIN CAP_DAC_OVERRIDE CAP_KILL\nProtectKernelModules=true\nProtectKernelTunables=true\nProtectControlGroups=true\nProtectKernelLogs=true\nRestrictRealtime=true\nLockPersonality=true' /etc/systemd/system/ike-ui.service
+            sed -i '/PrivateTmp=/a ProtectHome=true\nProtectSystem=strict\nReadWritePaths=/opt/ike-ui /etc/strongswan-panel -/etc/swanctl/conf.d -/etc/ipsec.secrets /etc/nginx/sites-available /etc/nginx/sites-enabled\nNoNewPrivileges=true\nCapabilityBoundingSet=CAP_NET_ADMIN CAP_NET_RAW CAP_DAC_OVERRIDE CAP_KILL\nProtectKernelModules=true\nProtectKernelTunables=true\nProtectControlGroups=true\nProtectKernelLogs=true\nRestrictRealtime=true\nLockPersonality=true' /etc/systemd/system/ike-ui.service
         else
             sed -i 's| /etc/ipsec.secrets| -/etc/ipsec.secrets|g' /etc/systemd/system/ike-ui.service
             sed -i 's| --/etc/ipsec.secrets| -/etc/ipsec.secrets|g' /etc/systemd/system/ike-ui.service
             if ! grep -q "/etc/swanctl/conf.d" /etc/systemd/system/ike-ui.service; then
                 sed -i 's|^ReadWritePaths=.*|& -/etc/swanctl/conf.d|' /etc/systemd/system/ike-ui.service
+            fi
+            if grep -q "^CapabilityBoundingSet=" /etc/systemd/system/ike-ui.service && ! grep -q "^CapabilityBoundingSet=.*CAP_NET_RAW" /etc/systemd/system/ike-ui.service; then
+                sed -i 's|^CapabilityBoundingSet=.*|& CAP_NET_RAW|' /etc/systemd/system/ike-ui.service
             fi
         fi
     fi
@@ -2115,6 +2146,19 @@ uninstall_all() {
     while iptables -t nat -D PREROUTING -s 10.10.10.0/24 -j IKE_DNS_SHIELD 2>/dev/null; do :; done
     iptables -t nat -F IKE_DNS_SHIELD 2>/dev/null || true
     iptables -t nat -X IKE_DNS_SHIELD 2>/dev/null || true
+    while iptables -D FORWARD -s 10.10.10.0/24 -j IKE_DNS_SHIELD_FWD 2>/dev/null; do :; done
+    iptables -F IKE_DNS_SHIELD_FWD 2>/dev/null || true
+    iptables -X IKE_DNS_SHIELD_FWD 2>/dev/null || true
+    iptables -F IKE_DNS_BLOCK_DOH 2>/dev/null || true
+    iptables -X IKE_DNS_BLOCK_DOH 2>/dev/null || true
+    local pair virt_ip real_ip proto
+    for pair in "10.10.11.1:1.1.1.1" "10.10.11.2:8.8.8.8"; do
+        virt_ip="${pair%%:*}"
+        real_ip="${pair##*:}"
+        for proto in udp tcp; do
+            while iptables -t nat -D PREROUTING -s 10.10.10.0/24 -d "${virt_ip}/32" -p "$proto" --dport 53 -j DNAT --to-destination "${real_ip}:53" 2>/dev/null; do :; done
+        done
+    done
 
     systemctl daemon-reload
 
