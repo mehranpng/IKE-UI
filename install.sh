@@ -427,7 +427,7 @@ NGINX_EOF
     }
 
     location ^~ /${path}/${sub_path} {
-        return 404;
+        return 444;
     }
 
     location /${path}/ {
@@ -478,7 +478,7 @@ NGINX_EOF
     }
 
     location / {
-        return 404;
+        return 444;
     }
 }
 NGINX_EOF

@@ -85,7 +85,7 @@ server {{
     }}
 
     location ^~ /{clean_panel_path}/{sub} {{
-        return 404;
+        return 444;
     }}
 
     location /{clean_panel_path}/ {{
@@ -136,7 +136,7 @@ server {{
     }}
 
     location / {{
-        return 404;
+        return 444;
     }}
 }}
 "
