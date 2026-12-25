@@ -39,10 +39,10 @@ jobs:
       - name: Cache Cargo dependencies
         uses: Swatinem/rust-cache@v2
         with:
-          workspaces: panel-rs
+          workspaces: panel
 
       - name: Build static binary
-        working-directory: panel-rs
+        working-directory: panel
         env:
           CC: musl-gcc
           CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_LINKER: musl-gcc

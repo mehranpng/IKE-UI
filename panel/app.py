@@ -1,7 +1,7 @@
 """
 IKE-UI v2.0.0 Python Migration Shim.
 
-The backend was rewritten in Rust (panel-rs/, binary /opt/ike-ui/bin/ike-ui).
+The backend was rewritten in Rust (panel/, binary /opt/ike-ui/bin/ike-ui).
 This minimal stdlib-only module keeps existing v1.x web/CLI updaters working
 seamlessly during the single-click upgrade to v2.0.0 by ensuring SQLite tables
 exist, recording updater flags, and invoking `install.sh --migrate-rust`.

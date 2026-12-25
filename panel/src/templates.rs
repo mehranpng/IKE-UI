@@ -6,9 +6,9 @@ use include_dir::{include_dir, Dir};
 use minijinja::value::{Kwargs, Rest, Value as MjValue};
 use minijinja::{AutoEscape, Environment, Error, ErrorKind, State, Value};
 
-pub static TEMPLATES_DIR: Dir<'_> = include_dir!("$CARGO_MANIFEST_DIR/../panel/templates");
-pub static STATIC_DIR: Dir<'_> = include_dir!("$CARGO_MANIFEST_DIR/../panel/static");
-pub static API_DOCS_MD: &str = include_str!("../../panel/api_documentation.md");
+pub static TEMPLATES_DIR: Dir<'_> = include_dir!("$CARGO_MANIFEST_DIR/templates");
+pub static STATIC_DIR: Dir<'_> = include_dir!("$CARGO_MANIFEST_DIR/static");
+pub static API_DOCS_MD: &str = include_str!("../api_documentation.md");
 
 pub fn build_env() -> Environment<'static> {
     let mut env = Environment::new();

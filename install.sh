@@ -1594,8 +1594,8 @@ update_ike_ui() {
     setup_cli_shortcut
 
     echo -e "${CYAN}[2/4] Downloading IKE-UI Rust binary...${NC}"
-    if [[ "$target_channel" == "dev" || "$target_channel" == "main" || "$target_channel" == "commit" || "$target_channel" == "2" ]] && command -v cargo >/dev/null 2>&1 && [ -f "${INSTALL_DIR}/panel-rs/Cargo.toml" ]; then
-        (cd "${INSTALL_DIR}/panel-rs" && cargo build --release) && mkdir -p "${INSTALL_DIR}/bin" && cp -f "${INSTALL_DIR}/panel-rs/target/release/ike-ui" "${INSTALL_DIR}/bin/ike-ui" && chmod 755 "${INSTALL_DIR}/bin/ike-ui"
+    if [[ "$target_channel" == "dev" || "$target_channel" == "main" || "$target_channel" == "commit" || "$target_channel" == "2" ]] && command -v cargo >/dev/null 2>&1 && [ -f "${INSTALL_DIR}/panel/Cargo.toml" ]; then
+        (cd "${INSTALL_DIR}/panel" && cargo build --release) && mkdir -p "${INSTALL_DIR}/bin" && cp -f "${INSTALL_DIR}/panel/target/release/ike-ui" "${INSTALL_DIR}/bin/ike-ui" && chmod 755 "${INSTALL_DIR}/bin/ike-ui"
     else
         install_ike_ui_binary "${latest_tag}" || install_ike_ui_binary
     fi
