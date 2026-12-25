@@ -694,7 +694,7 @@ def get_local_commit(install_dir=None):
         if not install_dir:
             install_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
         res = subprocess.run(
-            ["git", "rev-parse", "HEAD"],
+            ["git", "-c", f"safe.directory={install_dir}", "rev-parse", "HEAD"],
             cwd=install_dir,
             capture_output=True,
             text=True,
@@ -843,7 +843,7 @@ def check_for_updates(force=False):
     if not latest_tag:
         try:
             res = subprocess.run(
-                ["git", "tag", "-l"],
+                ["git", "-c", f"safe.directory={install_dir}", "tag", "-l"],
                 cwd=install_dir,
                 capture_output=True,
                 text=True,
@@ -864,7 +864,7 @@ def check_for_updates(force=False):
     if latest_tag and not latest_commit:
         try:
             res = subprocess.run(
-                ["git", "rev-parse", f"v{latest_tag}^{{commit}}"],
+                ["git", "-c", f"safe.directory={install_dir}", "rev-parse", f"v{latest_tag}^{{commit}}"],
                 cwd=install_dir,
                 capture_output=True,
                 text=True,
