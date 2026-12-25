@@ -460,6 +460,37 @@
             font-size: 0.78rem;
             line-height: 1.45;
         }
+        .dns-mode-grid.dns-paused .dns-mode-option,
+        .dns-mode-grid.dns-paused .dns-mode-option:disabled {
+            opacity: 0.45;
+            cursor: not-allowed;
+        }
+        .dns-mode-grid.dns-paused .dns-mode-option:hover {
+            background: var(--bg-input);
+        }
+        .dns-mode-grid.dns-paused .dns-mode-option.active:hover {
+            background: rgba(45, 212, 191, 0.1);
+        }
+        .dns-paused-box {
+            margin-bottom: 0.85rem;
+            padding: 0.65rem 0.9rem;
+            border-radius: var(--radius-sm);
+            background: rgba(45, 212, 191, 0.08);
+            border: 1px solid rgba(45, 212, 191, 0.25);
+            color: var(--accent-cyan);
+            font-size: 0.8rem;
+            line-height: 1.45;
+        }
+        .sub-routing-val {
+            display: inline-flex;
+            align-items: center;
+            gap: 0.55rem;
+        }
+        @media (max-width: 768px) {
+            .sub-navbar {
+                padding: 0.85rem 1rem;
+            }
+        }
         @media (max-width: 720px) {
             .dns-mode-grid {
                 grid-template-columns: 1fr;
@@ -670,14 +701,20 @@
 
                     <div class="sub-info-row">
                         <span class="sub-info-label">Routing</span>
-                        <span class="sub-info-val">
+                        <span class="sub-info-val sub-routing-val">
                             {% if user.has_proxy %}
                                 {% set p_cc = (user.proxy_country or '')|trim|lower %}
-                                {% if user.proxy_enabled %}
-                                    <span class="badge" style="display: inline-flex; align-items: center; gap: 5px; background: rgba(45, 212, 191, 0.12); color: var(--accent-cyan); border-color: rgba(45, 212, 191, 0.35);">{% if p_cc|length == 2 %}<img class="flag-circle" src="https://hatscripts.github.io/circle-flags/flags/{{ p_cc }}.svg" alt="{{ p_cc|upper }}" loading="lazy" onerror="this.remove()">{% endif %}Proxy</span>
-                                {% else %}
-                                    <span class="badge badge-neutral" style="display: inline-flex; align-items: center; gap: 5px;">{% if p_cc|length == 2 %}<img class="flag-circle" src="https://hatscripts.github.io/circle-flags/flags/{{ p_cc }}.svg" alt="{{ p_cc|upper }}" loading="lazy" onerror="this.remove()">{% endif %}Proxy (Off)</span>
-                                {% endif %}
+                                <span id="subRoutingBadgeWrap">
+                                    {% if user.proxy_enabled %}
+                                        <span class="badge" style="display: inline-flex; align-items: center; gap: 5px; background: rgba(45, 212, 191, 0.12); color: var(--accent-cyan); border-color: rgba(45, 212, 191, 0.35);">{% if p_cc|length == 2 %}<img class="flag-circle" src="https://hatscripts.github.io/circle-flags/flags/{{ p_cc }}.svg" alt="{{ p_cc|upper }}" loading="lazy" onerror="this.remove()">{% endif %}Proxy</span>
+                                    {% else %}
+                                        <span class="badge badge-neutral">Direct</span>
+                                    {% endif %}
+                                </span>
+                                <label class="switch-toggle" title="Switch between Direct and Proxy">
+                                    <input type="checkbox" id="subProxyToggle" data-country="{{ p_cc|upper }}" {% if user.proxy_enabled %}checked{% endif %} onchange="toggleSubProxy(this)">
+                                    <span class="switch-slider"></span>
+                                </label>
                             {% else %}
                                 <span class="badge badge-neutral">Direct</span>
                             {% endif %}
@@ -845,6 +882,7 @@
                 </div>
             </div>
 
+            {% set dns_suspended = (user.has_proxy and user.proxy_enabled) %}
             <div class="card" style="margin-top: 1.5rem;">
                 <div class="card-header">
                     <h2>DNS Protection</h2>
@@ -852,22 +890,25 @@
                 </div>
                 <div class="card-body">
                     <div id="dnsShieldAlert"></div>
-                    <div class="dns-mode-grid" id="dnsModeGrid">
-                        <button type="button" class="dns-mode-option {% if (user.dns_shield or 'off') == 'off' %}active{% endif %}" data-mode="off" onclick="selectDnsShield('off', this)">
+                    <div id="dnsPausedNotice" class="dns-paused-box" style="{% if not dns_suspended %}display: none;{% endif %}">
+                        DNS protection is automatically disabled while Proxy is active. Your saved setting is preserved and will resume when you switch to Direct.
+                    </div>
+                    <div class="dns-mode-grid {% if dns_suspended %}dns-paused{% endif %}" id="dnsModeGrid">
+                        <button type="button" class="dns-mode-option {% if (user.dns_shield or 'off') == 'off' %}active{% endif %}" data-mode="off" onclick="selectDnsShield('off', this)" {% if dns_suspended %}disabled{% endif %}>
                             <div class="dns-mode-title">
                                 <span>Off</span>
                                 <span class="dns-mode-badge">Active</span>
                             </div>
                             <div class="dns-mode-desc">Standard connection with no filtering.</div>
                         </button>
-                        <button type="button" class="dns-mode-option {% if user.dns_shield == 'ads_scam' %}active{% endif %}" data-mode="ads_scam" onclick="selectDnsShield('ads_scam', this)">
+                        <button type="button" class="dns-mode-option {% if user.dns_shield == 'ads_scam' %}active{% endif %}" data-mode="ads_scam" onclick="selectDnsShield('ads_scam', this)" {% if dns_suspended %}disabled{% endif %}>
                             <div class="dns-mode-title">
                                 <span>Ads &amp; Scam</span>
                                 <span class="dns-mode-badge">Active</span>
                             </div>
                             <div class="dns-mode-desc">Blocks ads, trackers, phishing, and scam sites.</div>
                         </button>
-                        <button type="button" class="dns-mode-option {% if user.dns_shield == 'family' %}active{% endif %}" data-mode="family" onclick="selectDnsShield('family', this)">
+                        <button type="button" class="dns-mode-option {% if user.dns_shield == 'family' %}active{% endif %}" data-mode="family" onclick="selectDnsShield('family', this)" {% if dns_suspended %}disabled{% endif %}>
                             <div class="dns-mode-title">
                                 <span>Family</span>
                                 <span class="dns-mode-badge">Active</span>
@@ -1289,10 +1330,84 @@
         }
 
         let dnsShieldBusy = false;
+        let subProxyBusy = false;
         let currentDnsShield = "{{ user.dns_shield or 'off' }}";
+        let proxyRoutingActive = {{ 'true' if (user.has_proxy and user.proxy_enabled) else 'false' }};
+
+        function getSubFlagHtml(code) {
+            const cc = String(code || '').trim().toLowerCase();
+            if (!/^[a-z]{2}$/.test(cc)) return '';
+            return `<img class="flag-circle" src="https://hatscripts.github.io/circle-flags/flags/${cc}.svg" alt="${cc.toUpperCase()}" loading="lazy" onerror="this.remove()">`;
+        }
+
+        function applyDnsShieldSuspendedState(suspended) {
+            proxyRoutingActive = Boolean(suspended);
+            const grid = document.getElementById('dnsModeGrid');
+            const notice = document.getElementById('dnsPausedNotice');
+            const buttons = document.querySelectorAll('#dnsModeGrid .dns-mode-option');
+            if (grid) grid.classList.toggle('dns-paused', proxyRoutingActive);
+            if (notice) notice.style.display = proxyRoutingActive ? '' : 'none';
+            buttons.forEach(b => { b.disabled = proxyRoutingActive; });
+        }
+
+        async function toggleSubProxy(checkbox) {
+            if (!checkbox) return;
+            if (subProxyBusy) {
+                checkbox.checked = !checkbox.checked;
+                return;
+            }
+            subProxyBusy = true;
+            const wantEnabled = Boolean(checkbox.checked);
+            const alertBox = document.getElementById('subAlertBox');
+            const badgeWrap = document.getElementById('subRoutingBadgeWrap');
+            if (alertBox) alertBox.innerHTML = '';
+            checkbox.disabled = true;
+
+            try {
+                const response = await fetch("{{ url_for('sub_toggle_proxy', portal_slug=sub_path) }}", {
+                    method: 'POST',
+                    headers: {
+                        'Content-Type': 'application/json',
+                        'X-Requested-With': 'XMLHttpRequest',
+                        'X-CSRFToken': "{{ csrf_token }}"
+                    },
+                    body: JSON.stringify({ enabled: wantEnabled })
+                });
+
+                const res = await response.json().catch(() => null);
+                if (response.ok && res && res.success) {
+                    const isEnabled = Boolean(res.proxy_enabled);
+                    const cc = String(res.proxy_country || checkbox.dataset.country || '').trim().toUpperCase();
+                    checkbox.checked = isEnabled;
+                    if (cc) checkbox.dataset.country = cc;
+                    if (badgeWrap) {
+                        if (isEnabled) {
+                            const flagHtml = getSubFlagHtml(cc);
+                            badgeWrap.innerHTML = `<span class="badge" style="display: inline-flex; align-items: center; gap: 5px; background: rgba(45, 212, 191, 0.12); color: var(--accent-cyan); border-color: rgba(45, 212, 191, 0.35);">${flagHtml}Proxy</span>`;
+                        } else {
+                            badgeWrap.innerHTML = '<span class="badge badge-neutral">Direct</span>';
+                        }
+                    }
+                    applyDnsShieldSuspendedState(Boolean(res.dns_shield_suspended));
+                } else {
+                    checkbox.checked = !wantEnabled;
+                    if (alertBox) {
+                        alertBox.innerHTML = `<div class="alert alert-danger">${escapeHtml((res && res.error) || 'Failed to switch routing mode.')}</div>`;
+                    }
+                }
+            } catch (err) {
+                checkbox.checked = !wantEnabled;
+                if (alertBox) {
+                    alertBox.innerHTML = '<div class="alert alert-danger">Connection error. Please try again.</div>';
+                }
+            } finally {
+                checkbox.disabled = false;
+                subProxyBusy = false;
+            }
+        }
 
         async function selectDnsShield(mode, el) {
-            if (dnsShieldBusy || mode === currentDnsShield) return;
+            if (dnsShieldBusy || proxyRoutingActive || mode === currentDnsShield) return;
             dnsShieldBusy = true;
             const alertBox = document.getElementById('dnsShieldAlert');
             const buttons = document.querySelectorAll('#dnsModeGrid .dns-mode-option');
@@ -1328,6 +1443,9 @@
                         alertBox.innerHTML = '';
                     }
                 } else {
+                    if (response.status === 409) {
+                        applyDnsShieldSuspendedState(true);
+                    }
                     if (alertBox) {
                         alertBox.style.marginBottom = '0.75rem';
                         alertBox.innerHTML = `<div class="alert alert-danger">${escapeHtml((res && res.error) || 'Failed to update DNS protection.')}</div>`;
@@ -1339,7 +1457,7 @@
                     alertBox.innerHTML = '<div class="alert alert-danger">Connection error. Please try again.</div>';
                 }
             } finally {
-                buttons.forEach(b => { b.disabled = false; });
+                buttons.forEach(b => { b.disabled = proxyRoutingActive; });
                 dnsShieldBusy = false;
             }
         }

@@ -89,7 +89,7 @@ def get_persistent_secret_key():
 
 get_secret_key = get_persistent_secret_key
 
-APP_VERSION = "1.12.2"
+APP_VERSION = "1.12.3"
 
 SUB_SESSION_LIFETIME = 3 * 24 * 3600
 
@@ -2105,10 +2105,12 @@ def fetch_online_users_raw():
                 if vip_m:
                     vip = vip_m.group(1)
                     break
-                vip_fallback = re.search(r'(?!0\.0\.0\.0)(\b10\.\d+\.\d+\.\d+\b)', bline)
-                if vip_fallback:
-                    vip = vip_fallback.group(1)
-                    break
+            if not vip:
+                for bline in block_lines:
+                    vip_fallback = re.search(r'(?!0\.0\.0\.0)(\b10\.10\.10\.\d{1,3}\b)', bline)
+                    if vip_fallback:
+                        vip = vip_fallback.group(1)
+                        break
 
             if matched_user not in online:
                 online[matched_user] = {
@@ -2414,7 +2416,8 @@ def build_sing_box_config(active_proxies, vip_proxy_map):
             "servers": dns_servers,
             "rules": dns_rules,
             "final": "dns_direct",
-            "strategy": "ipv4_only"
+            "strategy": "ipv4_only",
+            "independent_cache": True
         },
         "inbounds": [
             {
@@ -2460,6 +2463,56 @@ def _clear_all_proxy_ip_rules():
         except Exception:
             pass
 
+_VIP_RE = re.compile(r"^10\.10\.10\.(\d{1,3})$")
+
+def _stop_orphan_sing_box_procs(exclude_pid=None):
+    try:
+        proc_root = "/proc"
+        if not os.path.isdir(proc_root):
+            return
+        for entry in os.listdir(proc_root):
+            if not entry.isdigit():
+                continue
+            pid = int(entry)
+            if pid == os.getpid() or (exclude_pid is not None and pid == exclude_pid):
+                continue
+            try:
+                with open(os.path.join(proc_root, entry, "cmdline"), "rb") as f:
+                    raw = f.read()
+                if not raw:
+                    continue
+                parts = [p.decode("utf-8", errors="ignore") for p in raw.split(b"\0") if p]
+                if len(parts) < 3:
+                    continue
+                exe_base = os.path.basename(parts[0])
+                if exe_base == "sing-box" and PROXY_ENGINE_CONFIG_PATH in parts:
+                    os.kill(pid, signal.SIGTERM)
+            except Exception:
+                continue
+        deadline = time.time() + 1.5
+        while time.time() < deadline:
+            alive = False
+            for entry in os.listdir(proc_root):
+                if not entry.isdigit():
+                    continue
+                pid = int(entry)
+                if pid == os.getpid() or (exclude_pid is not None and pid == exclude_pid):
+                    continue
+                try:
+                    with open(os.path.join(proc_root, entry, "cmdline"), "rb") as f:
+                        raw = f.read()
+                    parts = [p.decode("utf-8", errors="ignore") for p in raw.split(b"\0") if p]
+                    if parts and os.path.basename(parts[0]) == "sing-box" and PROXY_ENGINE_CONFIG_PATH in parts:
+                        alive = True
+                        break
+                except Exception:
+                    continue
+            if not alive:
+                break
+            time.sleep(0.1)
+    except Exception:
+        pass
+
 def _stop_sing_box_proc():
     global sing_box_proc
     if sing_box_proc is not None:
@@ -2474,6 +2527,7 @@ def _stop_sing_box_proc():
         except Exception:
             pass
         sing_box_proc = None
+    _stop_orphan_sing_box_procs()
 
 def cleanup_proxy_routing():
     global last_proxy_routing_state
@@ -2571,6 +2625,9 @@ def reconcile_proxy_routing(online, users_rows, proxies_by_id):
             except Exception:
                 continue
             vip_str = str(ip_obj)
+            m_vip = _VIP_RE.match(vip_str)
+            if not m_vip or not (0 < int(m_vip.group(1)) < 255):
+                continue
             vip_proxy_map[vip_str] = pid
             relevant_proxies[pid] = p
 
@@ -2623,7 +2680,7 @@ def reconcile_proxy_routing(online, users_rows, proxies_by_id):
                 if sing_box_proc.poll() is not None:
                     break
                 chk = subprocess.run(["ip", "link", "show", PROXY_TUN_IFACE], capture_output=True, timeout=2)
-                if chk.returncode == 0:
+                if chk.returncode == 0 and sing_box_proc.poll() is None:
                     tun_ready = True
                     break
                 time.sleep(0.1)
@@ -2668,7 +2725,6 @@ DNS_SHIELD_DOH_IPS = (
 )
 dns_shield_lock = threading.Lock()
 _last_dns_shield_state = None
-_VIP_RE = re.compile(r"^10\.10\.10\.(\d{1,3})$")
 
 def _run_iptables(args, log_error=False):
     res = subprocess.run(["iptables", *args], check=False, capture_output=True, text=True)
@@ -2708,7 +2764,7 @@ def cleanup_dns_shield():
             print(f"[!] Error cleaning up DNS Shield: {e}", file=sys.stderr)
         _last_dns_shield_state = {}
 
-def reconcile_dns_shield(online, users, force=False):
+def reconcile_dns_shield(online, users, proxies_by_id=None, force=False):
     global _last_dns_shield_state
     desired = {}
     for u in (users or []):
@@ -2718,6 +2774,14 @@ def reconcile_dns_shield(online, users, force=False):
                 is_act = 1
             if int(is_act) != 1:
                 continue
+            pid = u["proxy_id"] if isinstance(u, dict) else (u["proxy_id"] if "proxy_id" in u.keys() else None)
+            if pid and proxies_by_id:
+                try:
+                    p_obj = proxies_by_id.get(int(pid))
+                except (TypeError, ValueError):
+                    p_obj = proxies_by_id.get(pid)
+                if p_obj and int(p_obj.get("is_active", 0) or 0) == 1:
+                    continue
             uname = u["username"]
             raw_mode = u["dns_shield"] if isinstance(u, dict) else (u["dns_shield"] if "dns_shield" in u.keys() else "off")
             mode = normalize_dns_shield(raw_mode)
@@ -2799,13 +2863,30 @@ def sync_dns_shield_now():
     try:
         conn = get_db()
         cursor = conn.cursor()
-        cursor.execute("SELECT id, username, is_active, dns_shield FROM users WHERE is_active = 1")
+        cursor.execute("SELECT id, username, is_active, proxy_id, dns_shield FROM users WHERE is_active = 1")
         users = cursor.fetchall()
+        cursor.execute("SELECT id, is_active FROM proxies")
+        proxies_by_id = {row["id"]: dict(row) for row in cursor.fetchall()}
         conn.close()
         online = get_online_users(ttl=0.5)
-        reconcile_dns_shield(online, users, force=True)
+        reconcile_dns_shield(online, users, proxies_by_id=proxies_by_id, force=True)
     except Exception as e:
         print(f"[!] Error syncing DNS Shield: {e}", file=sys.stderr)
+
+def sync_network_policies_now():
+    try:
+        conn = get_db()
+        cursor = conn.cursor()
+        cursor.execute("SELECT id, username, is_active, proxy_id, dns_shield FROM users WHERE is_active = 1")
+        users = cursor.fetchall()
+        cursor.execute("SELECT id, name, protocol, host, port, username, password, is_active FROM proxies")
+        proxies_by_id = {row["id"]: dict(row) for row in cursor.fetchall()}
+        conn.close()
+        online = get_online_users(ttl=0.5)
+        reconcile_dns_shield(online, users, proxies_by_id=proxies_by_id, force=True)
+        reconcile_proxy_routing(online, users, proxies_by_id)
+    except Exception as e:
+        print(f"[!] Error syncing network policies: {e}", file=sys.stderr)
 
 def accounting_daemon():
     global last_seen_child_bytes, accounting_state_loaded, accounting_startup_pending
@@ -3005,7 +3086,7 @@ def accounting_daemon():
                 print(f"[!] Proxy routing reconcile error: {pe}", file=sys.stderr)
 
             try:
-                reconcile_dns_shield(online, users)
+                reconcile_dns_shield(online, users, proxies_by_id=proxies_by_id)
             except Exception as de:
                 print(f"[!] DNS Shield reconcile error: {de}", file=sys.stderr)
 
@@ -3465,6 +3546,7 @@ def format_user_payload(u, online, proxies_map=None):
         "max_devices": max_dev,
         "note": note,
         "dns_shield": normalize_dns_shield(u.get("dns_shield") if isinstance(u, dict) else (u["dns_shield"] if "dns_shield" in u.keys() else "off")),
+        "dns_shield_suspended": bool(has_proxy and proxy_enabled),
         "has_proxy": has_proxy,
         "proxy_enabled": proxy_enabled,
         "proxy_country": proxy_country,
@@ -3731,6 +3813,19 @@ def sub_dns_shield(portal_slug):
     try:
         conn = get_db()
         cursor = conn.cursor()
+        cursor.execute("""
+            SELECT p.is_active AS proxy_active
+            FROM users u
+            JOIN proxies p ON u.proxy_id = p.id
+            WHERE u.id = ?
+        """, (sub_id,))
+        p_row = cursor.fetchone()
+        if p_row and int(p_row["proxy_active"] or 0) == 1:
+            conn.close()
+            return jsonify({
+                "success": False,
+                "error": "DNS protection is paused while proxy is active. Switch to Direct to change it."
+            }), 409
         cursor.execute("UPDATE users SET dns_shield = ? WHERE id = ?", (mode, sub_id))
         conn.commit()
         conn.close()
@@ -3749,6 +3844,66 @@ def sub_dns_shield(portal_slug):
         })
     except Exception as e:
         return jsonify({"success": False, "error": f"Failed to update DNS protection: {e}"}), 500
+
+@app.route("/<portal_slug>/proxy/toggle", methods=["POST"])
+@sub_login_required
+@limiter.limit("15/minute", key_func=get_sub_session_rate_limit_key)
+@limiter.limit("60/minute", key_func=get_sub_portal_ip_key)
+def sub_toggle_proxy(portal_slug):
+    if portal_slug != get_sub_path():
+        abort(404)
+    if get_system_config("sub_portal_enabled", "1") != "1":
+        abort(404)
+
+    if not verify_admin_csrf():
+        return jsonify({"success": False, "error": "Invalid or missing CSRF token. Please refresh the page and try again."}), 403
+
+    data = request.get_json(silent=True) if request.is_json else None
+    sub_id = session.get("sub_user_id")
+    try:
+        conn = get_db()
+        cursor = conn.cursor()
+        cursor.execute("""
+            SELECT u.id, u.proxy_id, u.dns_shield, p.is_active AS proxy_active, p.last_check_country AS proxy_country
+            FROM users u
+            JOIN proxies p ON u.proxy_id = p.id
+            WHERE u.id = ?
+        """, (sub_id,))
+        row = cursor.fetchone()
+        if not row:
+            conn.close()
+            return jsonify({"success": False, "error": "No proxy assigned to this account."}), 404
+
+        if isinstance(data, dict) and "enabled" in data:
+            new_state = 1 if bool(data["enabled"]) else 0
+        else:
+            new_state = 0 if int(row["proxy_active"] or 0) == 1 else 1
+
+        if new_state == 1 and not get_proxy_engine_status()["installed"]:
+            conn.close()
+            return jsonify({"success": False, "error": "Proxy engine is not installed on the server."}), 400
+
+        target_pid = _ensure_exclusive_user_proxy(cursor, sub_id) or row["proxy_id"]
+        cursor.execute("UPDATE proxies SET is_active = ? WHERE id = ?", (new_state, target_pid))
+        conn.commit()
+        conn.close()
+
+        sync_network_policies_now()
+
+        dns_mode = normalize_dns_shield(row["dns_shield"])
+        proxy_enabled = bool(new_state == 1)
+        proxy_country = str(row["proxy_country"] or "").strip().upper()
+        return jsonify({
+            "success": True,
+            "has_proxy": True,
+            "proxy_enabled": proxy_enabled,
+            "proxy_country": proxy_country,
+            "dns_shield": dns_mode,
+            "dns_shield_suspended": proxy_enabled,
+            "message": "Routing switched to Proxy." if proxy_enabled else "Routing switched to Direct."
+        })
+    except Exception as e:
+        return jsonify({"success": False, "error": f"Failed to toggle proxy: {e}"}), 500
 
 @app.route("/")
 @login_required
@@ -4021,14 +4176,51 @@ def sse_stream():
     response.headers["Connection"] = "keep-alive"
     return response
 
+def _ensure_exclusive_user_proxy(cursor, user_id):
+    cursor.execute("SELECT proxy_id FROM users WHERE id = ?", (user_id,))
+    u_row = cursor.fetchone()
+    pid = u_row["proxy_id"] if u_row and "proxy_id" in u_row.keys() else None
+    if not pid:
+        return None
+    cursor.execute("SELECT COUNT(*) AS cnt FROM users WHERE proxy_id = ?", (pid,))
+    cnt_row = cursor.fetchone()
+    if cnt_row and (cnt_row["cnt"] or 0) > 1:
+        cursor.execute("""
+            SELECT protocol, host, port, username, password, is_active,
+                   last_check_status, last_check_ip, last_check_country,
+                   last_check_latency_ms, last_check_at
+            FROM proxies WHERE id = ?
+        """, (pid,))
+        p_row = cursor.fetchone()
+        if not p_row:
+            return None
+        cursor.execute("SELECT username FROM users WHERE id = ?", (user_id,))
+        un_row = cursor.fetchone()
+        uname = un_row["username"] if un_row else str(user_id)
+        now_str = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        cursor.execute("""
+            INSERT INTO proxies (
+                name, protocol, host, port, username, password, is_active,
+                last_check_status, last_check_ip, last_check_country,
+                last_check_latency_ms, last_check_at, created_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        """, (
+            f"user:{uname}", p_row["protocol"], p_row["host"], p_row["port"],
+            p_row["username"] or "", p_row["password"] or "", int(p_row["is_active"] or 0),
+            p_row["last_check_status"] or "", p_row["last_check_ip"] or "", p_row["last_check_country"] or "",
+            int(p_row["last_check_latency_ms"] or 0), p_row["last_check_at"], now_str
+        ))
+        new_pid = cursor.lastrowid
+        cursor.execute("UPDATE users SET proxy_id = ? WHERE id = ?", (new_pid, user_id))
+        return new_pid
+    return pid
+
 def _save_user_proxy(cursor, user_id, username, raw_proxy, proxy_country=""):
     parsed, err = parse_proxy_input(raw_proxy)
     if err:
         return False, err
     cc = str(proxy_country or "").strip().upper()[:2]
-    cursor.execute("SELECT proxy_id FROM users WHERE id = ?", (user_id,))
-    u_row = cursor.fetchone()
-    existing_pid = u_row["proxy_id"] if u_row and "proxy_id" in u_row.keys() else None
+    existing_pid = _ensure_exclusive_user_proxy(cursor, user_id)
     now_str = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
     pname = f"user:{username}"
     if existing_pid:
@@ -4036,7 +4228,8 @@ def _save_user_proxy(cursor, user_id, username, raw_proxy, proxy_country=""):
         if cursor.fetchone():
             cursor.execute("""
                 UPDATE proxies
-                SET name = ?, protocol = ?, host = ?, port = ?, username = ?, password = ?, is_active = 1, last_check_country = ?
+                SET name = ?, protocol = ?, host = ?, port = ?, username = ?, password = ?, is_active = 1,
+                    last_check_status = '', last_check_ip = '', last_check_country = ?, last_check_latency_ms = 0, last_check_at = NULL
                 WHERE id = ?
             """, (pname, parsed["protocol"], parsed["host"], parsed["port"], parsed["username"], parsed["password"], cc, existing_pid))
             return True, None
@@ -4334,6 +4527,8 @@ def edit_user(user_id):
     conn.close()
 
     sync_ipsec_secrets()
+    if proxy_action in ("set", "remove"):
+        sync_network_policies_now()
     if pwd_was_changed:
         disconnect_user_sas(user["username"])
     else:
@@ -4379,25 +4574,30 @@ def test_user_proxy(user_id):
     if not row:
         conn.close()
         return jsonify({"success": False, "error": "No proxy assigned to this user."}), 404
+    target_pid = _ensure_exclusive_user_proxy(cursor, user_id) or row["id"]
+    conn.commit()
+    conn.close()
 
     result = test_proxy_connection(
         row["protocol"], row["host"], row["port"],
         row["username"] or "", row["password"] or ""
     )
     now_str = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    conn = get_db()
+    cursor = conn.cursor()
     if result.get("success"):
         cc = str(result.get("country") or "").strip().upper()[:2]
         cursor.execute("""
             UPDATE proxies
             SET last_check_status = 'ok', last_check_ip = ?, last_check_country = ?, last_check_latency_ms = ?, last_check_at = ?
             WHERE id = ?
-        """, (result["ip"], cc, result["latency_ms"], now_str, row["id"]))
+        """, (result["ip"], cc, result["latency_ms"], now_str, target_pid))
     else:
         cursor.execute("""
             UPDATE proxies
             SET last_check_status = ?, last_check_ip = '', last_check_latency_ms = 0, last_check_at = ?
             WHERE id = ?
-        """, (f"err: {result.get('error', 'Failed')}"[:180], now_str, row["id"]))
+        """, (f"err: {result.get('error', 'Failed')}"[:180], now_str, target_pid))
     conn.commit()
     conn.close()
     return jsonify(result)
@@ -4421,9 +4621,11 @@ def toggle_user_proxy(user_id):
     if new_state == 1 and not get_proxy_engine_status()["installed"]:
         conn.close()
         return jsonify({"success": False, "error": "Proxy engine is not installed. Please install it from Settings first."}), 400
-    cursor.execute("UPDATE proxies SET is_active = ? WHERE id = ?", (new_state, row["proxy_id"]))
+    target_pid = _ensure_exclusive_user_proxy(cursor, user_id) or row["proxy_id"]
+    cursor.execute("UPDATE proxies SET is_active = ? WHERE id = ?", (new_state, target_pid))
     conn.commit()
     conn.close()
+    sync_network_policies_now()
     return jsonify({
         "success": True,
         "user_id": user_id,
@@ -4443,6 +4645,7 @@ def remove_user_proxy(user_id):
     _clear_user_proxy(cursor, user_id)
     conn.commit()
     conn.close()
+    sync_network_policies_now()
     return jsonify({"success": True, "user_id": user_id, "has_proxy": False, "proxy_enabled": False})
 
 @app.route("/user/toggle/<int:user_id>", methods=["POST"])
@@ -4878,8 +5081,10 @@ def public_api_edit_user(user_id):
             inactive_since_val = None
     conn = get_db()
     cursor = conn.cursor()
+    proxy_changed = False
     if data.get("remove_proxy") is True:
         _clear_user_proxy(cursor, user_id)
+        proxy_changed = True
     elif str(data.get("raw_proxy") or "").strip():
         if not get_proxy_engine_status()["installed"]:
             conn.close()
@@ -4889,6 +5094,7 @@ def public_api_edit_user(user_id):
         if not ok_p:
             conn.close()
             return api_error(proxy_err, 400)
+        proxy_changed = True
     if "proxy_enabled" in data and data.get("remove_proxy") is not True:
         want_enabled = bool(data["proxy_enabled"])
         cursor.execute("SELECT proxy_id FROM users WHERE id = ?", (user_id,))
@@ -4900,12 +5106,16 @@ def public_api_edit_user(user_id):
         if want_enabled and not get_proxy_engine_status()["installed"]:
             conn.close()
             return api_error("Proxy engine is not installed. Install it first via Settings or POST /api/v1/proxy/engine/install.", 400)
-        cursor.execute("UPDATE proxies SET is_active = ? WHERE id = ?", (1 if want_enabled else 0, pid))
+        target_pid = _ensure_exclusive_user_proxy(cursor, user_id) or pid
+        cursor.execute("UPDATE proxies SET is_active = ? WHERE id = ?", (1 if want_enabled else 0, target_pid))
+        proxy_changed = True
     cursor.execute("UPDATE users SET password = ?, max_traffic_gb = ?, expire_date = ?, note = ?, max_devices = ?, is_active = ?, inactive_since = ? WHERE id = ?",
                  (password, traffic, expire_date, note, max_devices, is_active, inactive_since_val, user_id))
     conn.commit()
     conn.close()
     sync_ipsec_secrets()
+    if proxy_changed:
+        sync_network_policies_now()
     if password != user["password"] or not is_active:
         disconnect_user_sas(user["username"])
     else:
@@ -5040,6 +5250,7 @@ def public_api_set_user_proxy(user_id):
         return api_error(err_p, 400)
     conn.commit()
     conn.close()
+    sync_network_policies_now()
     return jsonify({"success": True, "user": api_user_payload(api_user_by_id(user_id))})
 
 @app.route("/api/v1/users/<int:user_id>/proxy/test", methods=["POST"])
@@ -5060,24 +5271,29 @@ def public_api_test_user_proxy(user_id):
     if not row:
         conn.close()
         return api_error("No proxy assigned to this user.", 404)
+    target_pid = _ensure_exclusive_user_proxy(cursor, user_id) or row["id"]
+    conn.commit()
+    conn.close()
     result = test_proxy_connection(
         row["protocol"], row["host"], row["port"],
         row["username"] or "", row["password"] or ""
     )
     now_str = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    conn = get_db()
+    cursor = conn.cursor()
     if result.get("success"):
         cc = str(result.get("country") or "").strip().upper()[:2]
         cursor.execute("""
             UPDATE proxies
             SET last_check_status = 'ok', last_check_ip = ?, last_check_country = ?, last_check_latency_ms = ?, last_check_at = ?
             WHERE id = ?
-        """, (result["ip"], cc, result["latency_ms"], now_str, row["id"]))
+        """, (result["ip"], cc, result["latency_ms"], now_str, target_pid))
     else:
         cursor.execute("""
             UPDATE proxies
             SET last_check_status = ?, last_check_ip = '', last_check_latency_ms = 0, last_check_at = ?
             WHERE id = ?
-        """, (f"err: {result.get('error', 'Failed')}"[:180], now_str, row["id"]))
+        """, (f"err: {result.get('error', 'Failed')}"[:180], now_str, target_pid))
     conn.commit()
     conn.close()
     return jsonify(result), (200 if result.get("success") else 400)
@@ -5108,9 +5324,11 @@ def public_api_toggle_user_proxy(user_id):
     if new_state == 1 and not get_proxy_engine_status()["installed"]:
         conn.close()
         return api_error("Proxy engine is not installed. Install it first via POST /api/v1/proxy/engine/install.", 400)
-    cursor.execute("UPDATE proxies SET is_active = ? WHERE id = ?", (new_state, row["proxy_id"]))
+    target_pid = _ensure_exclusive_user_proxy(cursor, user_id) or row["proxy_id"]
+    cursor.execute("UPDATE proxies SET is_active = ? WHERE id = ?", (new_state, target_pid))
     conn.commit()
     conn.close()
+    sync_network_policies_now()
     return jsonify({
         "success": True,
         "user_id": user_id,
@@ -5130,6 +5348,7 @@ def public_api_remove_user_proxy(user_id):
     _clear_user_proxy(cursor, user_id)
     conn.commit()
     conn.close()
+    sync_network_policies_now()
     return jsonify({
         "success": True,
         "user_id": user_id,

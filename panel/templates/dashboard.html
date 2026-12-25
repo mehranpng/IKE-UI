@@ -431,7 +431,7 @@
                             <label for="addRawProxy">Proxy (Optional)</label>
                             {% if proxy_engine_installed %}
                             <div class="proxy-input-row">
-                                <input type="text" id="addRawProxy" name="raw_proxy" placeholder="socks5://user:pass@host:port" autocomplete="off" oninput="const c=document.getElementById('addProxyCountry');if(c)c.value='';">
+                                <input type="text" id="addRawProxy" name="raw_proxy" placeholder="socks5://user:pass@host:port" autocomplete="off" oninput="abortProxyTest('addRawProxy');const c=document.getElementById('addProxyCountry');if(c)c.value='';">
                                 <input type="hidden" id="addProxyCountry" name="proxy_country" value="">
                                 <button type="button" class="btn btn-secondary btn-sm" onclick="testRawProxyInput('addRawProxy', 'addProxyTestMsg', this)">Test</button>
                             </div>
@@ -1156,7 +1156,31 @@
             }
         }
 
+        let addModalSessionId = 0;
+        let editModalSessionId = 0;
+        const proxyTestState = {
+            addRawProxy: { seq: 0, ctrl: null, btn: null },
+            editRawProxy: { seq: 0, ctrl: null, btn: null },
+            editSavedProxy: { seq: 0, ctrl: null, btn: null }
+        };
+
+        function abortProxyTest(key) {
+            const st = proxyTestState[key];
+            if (!st) return;
+            st.seq += 1;
+            if (st.ctrl) {
+                try { st.ctrl.abort(); } catch (e) {}
+                st.ctrl = null;
+            }
+            if (st.btn) {
+                setLoading(st.btn, false);
+                st.btn = null;
+            }
+        }
+
         function openAddModal() {
+            addModalSessionId += 1;
+            abortProxyTest('addRawProxy');
             document.getElementById('addFormView').style.display = 'flex';
             document.getElementById('addSuccessView').style.display = 'none';
             document.getElementById('addUserForm').reset();
@@ -1164,12 +1188,16 @@
             generateRandomPassword('addPassword');
             const devInp = document.getElementById('addMaxDevices');
             if (devInp) devInp.value = 10;
+            const addCc = document.getElementById('addProxyCountry');
+            if (addCc) addCc.value = '';
             const addTestMsg = document.getElementById('addProxyTestMsg');
             if (addTestMsg) { addTestMsg.style.display = 'none'; addTestMsg.textContent = ''; }
             document.getElementById('addModal').style.display = 'flex';
             document.body.classList.add('modal-open');
         }
         function closeAddModal() {
+            addModalSessionId += 1;
+            abortProxyTest('addRawProxy');
             document.getElementById('addModal').style.display = 'none';
             document.body.classList.remove('modal-open');
             clearAllErrors('#addUserForm');
@@ -1197,50 +1225,88 @@
                 setProxyStatusMsg(msgId, false, 'Enter a proxy first.');
                 return;
             }
+            const stateKey = inputId === 'addRawProxy' ? 'addRawProxy' : 'editRawProxy';
+            abortProxyTest(stateKey);
+            const st = proxyTestState[stateKey];
+            const reqSeq = ++st.seq;
+            const modalSession = inputId === 'addRawProxy' ? addModalSessionId : editModalSessionId;
+            const ctrl = new AbortController();
+            st.ctrl = ctrl;
+            st.btn = btn;
+            const hiddenId = inputId === 'addRawProxy' ? 'addProxyCountry' : 'editProxyCountry';
+            const hiddenEl = document.getElementById(hiddenId);
+            if (hiddenEl) hiddenEl.value = '';
             setLoading(btn, true);
             try {
                 const res = await fetch(`${BASE_PATH}/api/proxy/test`, {
                     method: 'POST',
                     headers: { 'Content-Type': 'application/json', 'X-CSRFToken': CSRF_TOKEN },
-                    body: JSON.stringify({ raw_proxy: raw })
+                    body: JSON.stringify({ raw_proxy: raw }),
+                    signal: ctrl.signal
                 });
                 const data = await res.json();
+                const curSession = inputId === 'addRawProxy' ? addModalSessionId : editModalSessionId;
+                const curRaw = (document.getElementById(inputId)?.value || '').trim();
+                if (st.seq !== reqSeq || curSession !== modalSession || curRaw !== raw) return;
                 if (data.success) {
                     const cc = String(data.country || '').trim().toUpperCase();
-                    const hiddenId = inputId === 'addRawProxy' ? 'addProxyCountry' : 'editProxyCountry';
-                    const hiddenEl = document.getElementById(hiddenId);
                     if (hiddenEl) hiddenEl.value = cc;
                     setProxyStatusMsg(msgId, true, `${data.ip}${cc ? ' (' + cc + ')' : ''} · ${data.latency_ms}ms`, cc);
                 } else {
                     setProxyStatusMsg(msgId, false, data.error || 'Failed');
                 }
             } catch (e) {
+                if (e && e.name === 'AbortError') return;
+                const curSession = inputId === 'addRawProxy' ? addModalSessionId : editModalSessionId;
+                if (st.seq !== reqSeq || curSession !== modalSession) return;
                 setProxyStatusMsg(msgId, false, 'Connection error');
             } finally {
-                setLoading(btn, false);
+                if (st.seq === reqSeq) {
+                    st.ctrl = null;
+                    st.btn = null;
+                    setLoading(btn, false);
+                }
             }
         }
 
         async function testSavedUserProxy(userId, msgId, btn) {
             if (!userId) return;
+            const targetUserId = String(userId);
+            abortProxyTest('editSavedProxy');
+            const st = proxyTestState.editSavedProxy;
+            const reqSeq = ++st.seq;
+            const modalSession = editModalSessionId;
+            const ctrl = new AbortController();
+            st.ctrl = ctrl;
+            st.btn = btn;
             setLoading(btn, true);
             try {
-                const res = await fetch(`${BASE_PATH}/user/${userId}/proxy/test`, {
+                const res = await fetch(`${BASE_PATH}/user/${encodeURIComponent(targetUserId)}/proxy/test`, {
                     method: 'POST',
-                    headers: { 'X-CSRFToken': CSRF_TOKEN }
+                    headers: { 'X-CSRFToken': CSRF_TOKEN },
+                    signal: ctrl.signal
                 });
                 const data = await res.json();
+                if (st.seq !== reqSeq) return;
                 if (data.success) {
                     const cc = String(data.country || '').trim().toUpperCase();
-                    setProxyStatusMsg(msgId, true, `${data.ip}${cc ? ' (' + cc + ')' : ''} · ${data.latency_ms}ms`, cc);
-                    if (cc) syncUserProxyRowState(userId, true, undefined, cc);
-                } else {
+                    if (cc) syncUserProxyRowState(targetUserId, true, undefined, cc);
+                    if (modalSession === editModalSessionId && String(currentEditUserId) === targetUserId) {
+                        setProxyStatusMsg(msgId, true, `${data.ip}${cc ? ' (' + cc + ')' : ''} · ${data.latency_ms}ms`, cc);
+                    }
+                } else if (modalSession === editModalSessionId && String(currentEditUserId) === targetUserId) {
                     setProxyStatusMsg(msgId, false, data.error || 'Failed');
                 }
             } catch (e) {
+                if (e && e.name === 'AbortError') return;
+                if (st.seq !== reqSeq || modalSession !== editModalSessionId || String(currentEditUserId) !== targetUserId) return;
                 setProxyStatusMsg(msgId, false, 'Connection error');
             } finally {
-                setLoading(btn, false);
+                if (st.seq === reqSeq) {
+                    st.ctrl = null;
+                    st.btn = null;
+                    setLoading(btn, false);
+                }
             }
         }
 
@@ -1281,6 +1347,8 @@
         }
 
         function setEditProxyUI(hasProxy, proxyEnabled) {
+            abortProxyTest('editRawProxy');
+            abortProxyTest('editSavedProxy');
             const actionEl = document.getElementById('editProxyAction');
             const pillEl = document.getElementById('editProxyStatusPill');
             const toggleWrap = document.getElementById('editProxyToggleWrap');
@@ -1289,8 +1357,10 @@
             const noticeEl = document.getElementById('editProxyNotice');
             const inputWrap = document.getElementById('editProxyInputWrap');
             const rawEl = document.getElementById('editRawProxy');
+            const ccEl = document.getElementById('editProxyCountry');
             const msgEl = document.getElementById('editProxyTestMsg');
             if (rawEl) rawEl.value = '';
+            if (ccEl) ccEl.value = '';
             if (msgEl) { msgEl.style.display = 'none'; msgEl.textContent = ''; }
             if (actionEl) actionEl.value = 'keep';
 
@@ -1320,27 +1390,35 @@
 
         async function toggleUserProxyFromEdit(checkbox) {
             if (!currentEditUserId) return;
+            const targetUserId = String(currentEditUserId);
+            const modalSession = editModalSessionId;
             checkbox.disabled = true;
             try {
-                const res = await fetch(`${BASE_PATH}/user/${currentEditUserId}/proxy/toggle`, {
+                const res = await fetch(`${BASE_PATH}/user/${encodeURIComponent(targetUserId)}/proxy/toggle`, {
                     method: 'POST',
                     headers: { 'X-CSRFToken': CSRF_TOKEN }
                 });
                 const data = await res.json();
                 if (data.success) {
-                    const pillEl = document.getElementById('editProxyStatusPill');
-                    if (pillEl) {
-                        pillEl.className = 'status-pill ' + (data.proxy_enabled ? 'status-active' : 'status-disabled');
-                        pillEl.textContent = data.proxy_enabled ? 'Active' : 'Paused';
+                    syncUserProxyRowState(targetUserId, true, data.proxy_enabled);
+                    if (modalSession === editModalSessionId && String(currentEditUserId) === targetUserId) {
+                        const pillEl = document.getElementById('editProxyStatusPill');
+                        if (pillEl) {
+                            pillEl.className = 'status-pill ' + (data.proxy_enabled ? 'status-active' : 'status-disabled');
+                            pillEl.textContent = data.proxy_enabled ? 'Active' : 'Paused';
+                        }
                     }
-                    syncUserProxyRowState(currentEditUserId, true, data.proxy_enabled);
                     showToast(data.proxy_enabled ? 'Proxy enabled.' : 'Proxy paused.', 'info');
                 } else {
-                    checkbox.checked = !checkbox.checked;
+                    if (modalSession === editModalSessionId && String(currentEditUserId) === targetUserId) {
+                        checkbox.checked = !checkbox.checked;
+                    }
                     showToast(data.error || 'Failed to toggle proxy.', 'error');
                 }
             } catch (e) {
-                checkbox.checked = !checkbox.checked;
+                if (modalSession === editModalSessionId && String(currentEditUserId) === targetUserId) {
+                    checkbox.checked = !checkbox.checked;
+                }
                 showToast('Connection error.', 'error');
             } finally {
                 checkbox.disabled = false;
@@ -1348,8 +1426,11 @@
         }
 
         function onEditProxyInput() {
+            abortProxyTest('editRawProxy');
             const actionEl = document.getElementById('editProxyAction');
             const rawEl = document.getElementById('editRawProxy');
+            const ccEl = document.getElementById('editProxyCountry');
+            if (ccEl) ccEl.value = '';
             if (actionEl && rawEl) {
                 actionEl.value = rawEl.value.trim() ? 'set' : 'keep';
             }
@@ -1357,6 +1438,8 @@
 
         function removeUserProxyFromEdit() {
             if (!currentEditUserId) return;
+            const targetUserId = String(currentEditUserId);
+            const modalSession = editModalSessionId;
             openConfirmModal(
                 'Remove Proxy',
                 'Are you sure you want to remove this user\'s proxy? Traffic will return to direct routing.',
@@ -1365,14 +1448,16 @@
                     const btn = document.getElementById('btnEditRemoveProxy');
                     setLoading(btn, true);
                     try {
-                        const res = await fetch(`${BASE_PATH}/user/${currentEditUserId}/proxy/remove`, {
+                        const res = await fetch(`${BASE_PATH}/user/${encodeURIComponent(targetUserId)}/proxy/remove`, {
                             method: 'POST',
                             headers: { 'X-CSRFToken': CSRF_TOKEN }
                         });
                         const data = await res.json();
                         if (data.success) {
-                            setEditProxyUI(false, false);
-                            syncUserProxyRowState(currentEditUserId, false, false);
+                            syncUserProxyRowState(targetUserId, false, false);
+                            if (modalSession === editModalSessionId && String(currentEditUserId) === targetUserId) {
+                                setEditProxyUI(false, false);
+                            }
                             showToast('Proxy removed.', 'success');
                         } else {
                             showToast(data.error || 'Failed to remove proxy.', 'error');
@@ -1401,6 +1486,9 @@
                 hasProxyBool = target.dataset.hasProxy === '1';
                 proxyEnabledBool = target.dataset.proxyEnabled === '1';
             }
+            editModalSessionId += 1;
+            abortProxyTest('editRawProxy');
+            abortProxyTest('editSavedProxy');
             currentEditUserId = id;
             document.getElementById('editModalUsername').innerText = username || '';
             document.getElementById('toggleChangePassword').checked = false;
@@ -1422,6 +1510,9 @@
             document.body.classList.add('modal-open');
         }
         function closeEditModal() {
+            editModalSessionId += 1;
+            abortProxyTest('editRawProxy');
+            abortProxyTest('editSavedProxy');
             document.getElementById('editModal').style.display = 'none';
             document.body.classList.remove('modal-open');
             clearAllErrors('#editUserForm');
