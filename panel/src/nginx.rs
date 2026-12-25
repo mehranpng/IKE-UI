@@ -177,7 +177,21 @@ server {{
             }
             return Err(e.to_string());
         }
-        match Command::new("nginx").args(["-t", "-e", "/dev/stderr"]).output() {
+        let test_out = if std::path::Path::new("/usr/bin/systemd-run").exists()
+            || std::path::Path::new("/bin/systemd-run").exists()
+        {
+            let nginx_bin = if std::path::Path::new("/usr/sbin/nginx").exists() {
+                "/usr/sbin/nginx"
+            } else {
+                "nginx"
+            };
+            Command::new("systemd-run")
+                .args(["-q", "--wait", "--pipe", "--collect", nginx_bin, "-t"])
+                .output()
+        } else {
+            Command::new("nginx").args(["-t", "-e", "/dev/stderr"]).output()
+        };
+        match test_out {
             Ok(out) if !out.status.success() => {
                 if backup_path.exists() {
                     let _ = fs::copy(&backup_path, conf_path);
