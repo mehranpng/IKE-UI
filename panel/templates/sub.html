@@ -172,6 +172,11 @@
             background: var(--success);
             flex-shrink: 0;
         }
+        .badge-online .badge-pulse {
+            width: 6px;
+            height: 6px;
+            border: none;
+        }
         .device-chip-ip {
             color: var(--text-muted);
             font-size: 0.78rem;
@@ -645,7 +650,6 @@
                             Connection Status
                         </span>
                         <span class="status-pill {% if user.is_active == 1 %}status-active{% else %}status-disabled{% endif %}">
-                            <span class="status-dot"></span>
                             {{ 'Active' if user.is_active == 1 else 'Disabled' }}
                         </span>
                     </div>

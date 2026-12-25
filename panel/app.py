@@ -89,7 +89,7 @@ def get_persistent_secret_key():
 
 get_secret_key = get_persistent_secret_key
 
-APP_VERSION = "1.12.1"
+APP_VERSION = "1.12.2"
 
 SUB_SESSION_LIFETIME = 3 * 24 * 3600
 
@@ -610,6 +610,65 @@ def format_duration_minutes(minutes):
     if m > 0:
         parts.append(f"{m}m")
     return " ".join(parts)
+
+def format_established_time(raw_est):
+    if raw_est is None:
+        return ""
+    s = str(raw_est).strip()
+    if not s:
+        return ""
+
+    total_seconds = None
+    if s.isdigit():
+        total_seconds = int(s)
+    else:
+        body = re.sub(r'\s+ago$', '', s, flags=re.IGNORECASE).strip()
+        unit_pattern = re.compile(
+            r'(\d+)\s*(weeks?|w|days?|d|hours?|hrs?|h|minutes?|mins?|m|seconds?|secs?|s)(?=\s|$)',
+            re.IGNORECASE,
+        )
+        matches = list(unit_pattern.finditer(body))
+        remainder = unit_pattern.sub('', body).strip()
+        if matches and not remainder:
+            total = 0
+            for m in matches:
+                val = int(m.group(1))
+                unit = m.group(2).lower()
+                if unit.startswith('w'):
+                    total += val * 604800
+                elif unit.startswith('d'):
+                    total += val * 86400
+                elif unit.startswith('h'):
+                    total += val * 3600
+                elif unit.startswith('m'):
+                    total += val * 60
+                else:
+                    total += val
+            total_seconds = total
+
+    if total_seconds is None:
+        return s
+
+    if total_seconds < 60:
+        return f"{total_seconds}s ago"
+    days, rem = divmod(total_seconds, 86400)
+    hours, rem = divmod(rem, 3600)
+    mins, secs = divmod(rem, 60)
+
+    parts = []
+    if days > 0:
+        parts.append(f"{days}d")
+        if hours > 0:
+            parts.append(f"{hours}h")
+    elif hours > 0:
+        parts.append(f"{hours}h")
+        if mins > 0:
+            parts.append(f"{mins}m")
+    else:
+        parts.append(f"{mins}m")
+        if secs > 0 and mins < 10:
+            parts.append(f"{secs}s")
+    return " ".join(parts) + " ago"
 
 UPDATE_CACHE_TTL = 6 * 3600
 GITHUB_REPO = "mehranpng/IKE-UI"
@@ -1728,7 +1787,7 @@ def _fetch_online_users_swanctl(db_users_set, db_users_lower):
         client_ip = raw_ip if (raw_ip and not raw_ip.startswith("%") and raw_ip != "0.0.0.0") else ""
 
         est_raw = str(sa.get("established", "")).strip()
-        established_str = f"{est_raw} seconds ago" if est_raw.isdigit() else est_raw
+        established_str = format_established_time(est_raw)
 
         vip = None
         remote_vips = sa.get("remote-vips")
@@ -1929,7 +1988,7 @@ def fetch_online_users_raw():
                 if 'ESTABLISHED' in bline:
                     est_m = re.search(r'ESTABLISHED\s+([^,]+)', bline, re.IGNORECASE)
                     if est_m:
-                        established_str = est_m.group(1).strip()
+                        established_str = format_established_time(est_m.group(1).strip())
                     est_rem = re.search(r'\.\.\.[^\[\n\r]*\[([^\]]+)\]', bline)
                     if est_rem:
                         raw_id = est_rem.group(1).strip()

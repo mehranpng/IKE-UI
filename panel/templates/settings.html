@@ -58,7 +58,6 @@
                     </div>
                     <div class="settings-header-actions">
                         <span id="vpnStatusPill" class="status-pill {% if vpn_enabled %}status-active{% else %}status-disabled{% endif %}">
-                            <span class="status-dot"></span>
                             <span id="vpnStatusPillText">{% if vpn_enabled %}Online{% else %}Stopped{% endif %}</span>
                         </span>
                         <label class="switch-toggle-lg">
@@ -80,7 +79,6 @@
                     </div>
                     <div class="settings-header-actions">
                         <span id="updateStatusPill" class="status-pill {% if update_available %}status-disabled{% else %}status-active{% endif %}" style="{% if update_available %}background: rgba(234, 179, 8, 0.15); color: var(--warning); border-color: rgba(234, 179, 8, 0.35);{% endif %}">
-                            <span class="status-dot" style="{% if update_available %}background-color: var(--warning);{% endif %}"></span>
                             <span id="updateStatusPillText">{% if update_available %}v{{ latest_version }} Ready{% else %}Up to date{% endif %}</span>
                         </span>
                         <button type="button" class="btn btn-secondary btn-sm" id="btnCheckUpdate" onclick="manualCheckUpdate()">
@@ -141,7 +139,6 @@
                     </div>
                     <div class="settings-header-actions">
                         <span id="abuseProtectionPill" class="status-pill {% if abuse_protection_enabled %}status-active{% else %}status-disabled{% endif %}">
-                            <span class="status-dot"></span>
                             <span id="abuseProtectionPillText">{% if abuse_protection_enabled %}Active{% else %}Disabled{% endif %}</span>
                         </span>
                         <label class="switch-toggle-lg">
@@ -160,7 +157,6 @@
                     </div>
                     <div class="settings-header-actions">
                         <span id="proxyEnginePill" class="status-pill {% if proxy_engine.installed %}status-active{% else %}status-disabled{% endif %}">
-                            <span class="status-dot"></span>
                             <span id="proxyEnginePillText">{% if proxy_engine.installed %}Installed{% else %}Not Installed{% endif %}</span>
                         </span>
                         {% if not proxy_engine.installed %}
@@ -271,7 +267,6 @@
                     </div>
                     <div class="settings-header-actions">
                         <span id="subPortalStatusPill" class="status-pill {% if sub_portal_enabled %}status-active{% else %}status-disabled{% endif %}">
-                            <span class="status-dot"></span>
                             <span id="subPortalStatusPillText">{% if sub_portal_enabled %}Active{% else %}Disabled{% endif %}</span>
                         </span>
                         <label class="switch-toggle-lg">
@@ -311,7 +306,6 @@
                     </div>
                     <div class="settings-header-actions">
                         <span id="autoDeleteStatusPill" class="status-pill {% if auto_delete_inactive_enabled %}status-active{% else %}status-disabled{% endif %}">
-                            <span class="status-dot"></span>
                             <span id="autoDeleteStatusPillText">{% if auto_delete_inactive_enabled %}Active ({{ auto_delete_inactive_days }}d){% else %}Disabled{% endif %}</span>
                         </span>
                         <label class="switch-toggle-lg">
@@ -1047,7 +1041,7 @@
             if (sub) sub.innerText = isEnabled ? 'VPN connections enabled.' : 'Client connections are blocked.';
             if (pill) {
                 pill.className = 'status-pill ' + (isEnabled ? 'status-active' : 'status-disabled');
-                pill.innerHTML = `<span class="status-dot"></span><span id="vpnStatusPillText">${isEnabled ? 'Online' : 'Stopped'}</span>`;
+                pill.innerHTML = `<span id="vpnStatusPillText">${isEnabled ? 'Online' : 'Stopped'}</span>`;
             }
         }
 
@@ -1086,7 +1080,7 @@
             const pill = document.getElementById('abuseProtectionPill');
             if (pill) {
                 pill.className = 'status-pill ' + (isEnabled ? 'status-active' : 'status-disabled');
-                pill.innerHTML = `<span class="status-dot"></span><span id="abuseProtectionPillText">${isEnabled ? 'Active' : 'Disabled'}</span>`;
+                pill.innerHTML = `<span id="abuseProtectionPillText">${isEnabled ? 'Active' : 'Disabled'}</span>`;
             }
         }
 
@@ -1122,7 +1116,7 @@
             const pill = document.getElementById('subPortalStatusPill');
             if (pill) {
                 pill.className = 'status-pill ' + (isEnabled ? 'status-active' : 'status-disabled');
-                pill.innerHTML = `<span class="status-dot"></span><span id="subPortalStatusPillText">${isEnabled ? 'Active' : 'Disabled'}</span>`;
+                pill.innerHTML = `<span id="subPortalStatusPillText">${isEnabled ? 'Active' : 'Disabled'}</span>`;
             }
         }
 
@@ -1919,11 +1913,6 @@
                         pill.style.color = 'var(--warning)';
                         pill.style.borderColor = 'rgba(234, 179, 8, 0.35)';
                     }
-                    const pillDot = pill ? pill.querySelector('.status-dot') : null;
-                    if (pillDot) {
-                        pillDot.style.backgroundColor = 'var(--warning)';
-                        pillDot.style.boxShadow = 'none';
-                    }
                     const pillText = document.getElementById('updateStatusPillText');
                     if (pillText) pillText.textContent = `v${data.latest_version} Ready`;
 
@@ -1971,11 +1960,6 @@
                         pill.style.background = '';
                         pill.style.color = '';
                         pill.style.borderColor = '';
-                    }
-                    const pillDot = pill ? pill.querySelector('.status-dot') : null;
-                    if (pillDot) {
-                        pillDot.style.backgroundColor = '';
-                        pillDot.style.boxShadow = '';
                     }
                     const pillText = document.getElementById('updateStatusPillText');
                     if (pillText) pillText.textContent = 'Up to date';
