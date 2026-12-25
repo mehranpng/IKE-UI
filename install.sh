@@ -2,7 +2,7 @@
 set -e
 
 REPO_URL="https://github.com/mehranpng/IKE-UI.git"
-APP_VERSION="1.12.4"
+APP_VERSION="2.0.0"
 INSTALL_DIR="/opt/ike-ui"
 PANEL_DIR="${INSTALL_DIR}/panel"
 DB_DIR="/etc/strongswan-panel"
@@ -861,6 +861,127 @@ install_sing_box() {
     return 0
 }
 
+IKE_UI_BIN="${INSTALL_DIR}/bin/ike-ui"
+
+install_ike_ui_binary() {
+    local target_tag="${1:-}"
+    local bin_dir="${INSTALL_DIR}/bin"
+    local bin_path="${bin_dir}/ike-ui"
+    mkdir -p "$bin_dir"
+
+    local arch
+    arch=$(uname -m)
+    local bin_arch=""
+    case "$arch" in
+        x86_64|amd64) bin_arch="amd64" ;;
+        aarch64|arm64) bin_arch="arm64" ;;
+        *)
+            echo -e "${RED}[X] Unsupported architecture (${arch}) for IKE-UI binary.${NC}"
+            return 1
+            ;;
+    esac
+
+    if [ -z "$target_tag" ]; then
+        local rel_json
+        rel_json=$(curl -fsSL --max-time 15 -H "Accept: application/vnd.github.v3+json" "https://api.github.com/repos/mehranpng/IKE-UI/releases/latest" 2>/dev/null || true)
+        target_tag=$(echo "$rel_json" | grep -oE '"tag_name"\s*:\s*"[^"]+"' | head -n1 | sed -E 's/.*"([^"]+)"$/\1/' || true)
+    fi
+    if [ -z "$target_tag" ]; then
+        target_tag="v${APP_VERSION}"
+    fi
+
+    local asset="ike-ui-linux-${bin_arch}"
+    local base_url="https://github.com/mehranpng/IKE-UI/releases/download/${target_tag}"
+    local tmp_dir
+    tmp_dir=$(mktemp -d "${INSTALL_DIR}/.ike-bin.XXXXXX")
+
+    echo -e "${CYAN}[*] Downloading IKE-UI ${target_tag} (${asset})...${NC}"
+    if ! curl -fsSL --max-time 120 -o "${tmp_dir}/${asset}" "${base_url}/${asset}"; then
+        rm -rf "$tmp_dir"
+        echo -e "${RED}[X] Failed to download ${asset} from ${base_url}.${NC}"
+        return 1
+    fi
+
+    if curl -fsSL --max-time 20 -o "${tmp_dir}/checksums.txt" "${base_url}/checksums.txt" 2>/dev/null; then
+        local expected actual
+        expected=$(grep -E "[[:space:]]${asset}$" "${tmp_dir}/checksums.txt" | awk '{print $1}' | head -n1 || true)
+        if [ -n "$expected" ] && command -v sha256sum >/dev/null 2>&1; then
+            actual=$(sha256sum "${tmp_dir}/${asset}" | awk '{print $1}')
+            if [ "$expected" != "$actual" ]; then
+                rm -rf "$tmp_dir"
+                echo -e "${RED}[X] SHA256 checksum mismatch for ${asset}.${NC}"
+                return 1
+            fi
+            echo -e "${GREEN}[+] SHA256 checksum verified.${NC}"
+        fi
+    fi
+
+    chmod 755 "${tmp_dir}/${asset}"
+    if ! "${tmp_dir}/${asset}" --version >/dev/null 2>&1; then
+        rm -rf "$tmp_dir"
+        echo -e "${RED}[X] Downloaded binary failed self-check (--version).${NC}"
+        return 1
+    fi
+
+    mv -f "${tmp_dir}/${asset}" "$bin_path"
+    rm -rf "$tmp_dir"
+    echo -e "${GREEN}[+] IKE-UI Rust binary installed at ${bin_path}.${NC}"
+    return 0
+}
+
+migrate_service_to_rust() {
+    local bin_path="${INSTALL_DIR}/bin/ike-ui"
+    if [ ! -x "$bin_path" ]; then
+        install_ike_ui_binary "v${APP_VERSION}" || install_ike_ui_binary || return 1
+    fi
+
+    SERVER_DOMAIN="$(get_current_domain)" DB_PATH="${DB_PATH}" SECRETS_PATH="${SECRETS_PATH}" \
+    SWANCTL_SECRETS_PATH="${SWANCTL_SECRETS_PATH}" SECRET_KEY_PATH="${SECRET_KEY_PATH}" \
+    "$bin_path" --init-db 2>/dev/null || true
+
+    # Update systemd unit directly when writable (CLI / fresh / unlocked updates).
+    if [ -f /etc/systemd/system/ike-ui.service ] && [ -w /etc/systemd/system/ike-ui.service ] && [ -w /etc/systemd/system ]; then
+        cp -f /etc/systemd/system/ike-ui.service /etc/systemd/system/ike-ui.service.py.bak 2>/dev/null || true
+        sed -i "s|^WorkingDirectory=.*|WorkingDirectory=${INSTALL_DIR}|g" /etc/systemd/system/ike-ui.service 2>/dev/null || true
+        sed -i "s|^ExecStart=.*|ExecStart=${bin_path}|g" /etc/systemd/system/ike-ui.service 2>/dev/null || true
+        if ! grep -q "SWANCTL_SECRETS_PATH=" /etc/systemd/system/ike-ui.service; then
+            sed -i '/SECRETS_PATH=/a Environment="SWANCTL_SECRETS_PATH=/etc/swanctl/conf.d/secrets.conf"' /etc/systemd/system/ike-ui.service 2>/dev/null || true
+        fi
+        if ! grep -q "CapabilityBoundingSet=.*CAP_NET_RAW" /etc/systemd/system/ike-ui.service; then
+            sed -i 's|^CapabilityBoundingSet=.*|& CAP_NET_RAW|' /etc/systemd/system/ike-ui.service 2>/dev/null || true
+        fi
+        systemctl daemon-reload 2>/dev/null || true
+    fi
+
+    # Fallback for sandboxed v1.x web updaters (ProtectSystem=strict prevents editing /etc/systemd/system):
+    # Replace venv/bin/gunicorn with a lightweight exec wrapper pointing to the Rust binary.
+    if [ -f "${INSTALL_DIR}/venv/bin/gunicorn" ] && ! grep -q "exec ${bin_path}" "${INSTALL_DIR}/venv/bin/gunicorn" 2>/dev/null; then
+        cp -f "${INSTALL_DIR}/venv/bin/gunicorn" "${INSTALL_DIR}/venv/bin/gunicorn.py.bak" 2>/dev/null || true
+        cat > "${INSTALL_DIR}/venv/bin/gunicorn" << WRAP_EOF
+#!/usr/bin/env bash
+exec ${bin_path}
+WRAP_EOF
+        chmod 755 "${INSTALL_DIR}/venv/bin/gunicorn"
+        echo -e "${GREEN}[+] Bridged legacy gunicorn entrypoint to Rust binary.${NC}"
+    fi
+    return 0
+}
+
+set_db_config() {
+    local cfg_key="$1"
+    local cfg_val="$2"
+    if [ -x "${INSTALL_DIR}/bin/ike-ui" ] && [ -f "${DB_PATH}" ]; then
+        DB_PATH="${DB_PATH}" "${INSTALL_DIR}/bin/ike-ui" --set-config "$cfg_key" "$cfg_val" 2>/dev/null && return 0
+    fi
+    if [ -f "${DB_PATH}" ] && command -v sqlite3 >/dev/null 2>&1; then
+        local esc_val="${cfg_val//\'/\'\'}"
+        sqlite3 "${DB_PATH}" "INSERT INTO system_config (key, value) VALUES ('${cfg_key}', '${esc_val}') ON CONFLICT(key) DO UPDATE SET value = excluded.value;" 2>/dev/null && return 0
+    fi
+    if [ -f "${DB_PATH}" ] && command -v python3 >/dev/null 2>&1; then
+        DB_PATH="${DB_PATH}" CFG_KEY="${cfg_key}" CFG_VAL="${cfg_val}" python3 -c "import os, sqlite3; conn=sqlite3.connect(os.environ['DB_PATH']); cursor=conn.cursor(); cursor.execute('INSERT INTO system_config (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value', (os.environ['CFG_KEY'], os.environ['CFG_VAL'])); conn.commit(); conn.close()" 2>/dev/null || true
+    fi
+}
+
 ABUSE_CHAIN="IKE_ABUSE_GUARD"
 
 remove_abuse_protection() {
@@ -1121,9 +1242,6 @@ install_all() {
         libstrongswan-standard-plugins \
         certbot \
         nginx \
-        python3 \
-        python3-pip \
-        python3-venv \
         sqlite3 \
         curl \
         git \
@@ -1193,52 +1311,12 @@ RULES_EOF
     systemctl daemon-reload
     systemctl enable ike-rules.service
 
-    echo -e "${CYAN}[6/7] Setting up Python virtual environment & dependencies...${NC}"
-    python3 -m venv "${INSTALL_DIR}/venv"
-    "${INSTALL_DIR}/venv/bin/pip" install --upgrade pip >/dev/null
-    "${INSTALL_DIR}/venv/bin/pip" install -r "${INSTALL_DIR}/panel/requirements.txt" >/dev/null
+    echo -e "${CYAN}[6/7] Installing IKE-UI Rust binary & proxy engine...${NC}"
+    install_ike_ui_binary "v${APP_VERSION}" || install_ike_ui_binary
     install_sing_box
 
     SERVER_DOMAIN="${DOMAIN}" DB_PATH="${DB_PATH}" SECRETS_PATH="${SECRETS_PATH}" SWANCTL_SECRETS_PATH="${SWANCTL_SECRETS_PATH}" SECRET_KEY_PATH="${SECRET_KEY_PATH}" \
-    ADMIN_USER="${ADMIN_USER}" ADMIN_PASS="${ADMIN_PASS}" PANEL_PORT="${PANEL_PORT}" PANEL_PATH="${PANEL_PATH}" \
-    "${INSTALL_DIR}/venv/bin/python" -c "
-import os, sys
-sys.path.insert(0, '${INSTALL_DIR}/panel')
-import app
-from werkzeug.security import generate_password_hash
-app.init_db()
-conn = app.get_db()
-cursor = conn.cursor()
-admin_user = os.environ.get('ADMIN_USER', 'admin')
-admin_pass = os.environ.get('ADMIN_PASS', '')
-domain = os.environ.get('SERVER_DOMAIN', '')
-panel_port = os.environ.get('PANEL_PORT', '443')
-panel_path = os.environ.get('PANEL_PATH', '')
-cursor.execute('SELECT id FROM admin LIMIT 1')
-row = cursor.fetchone()
-if row:
-    cursor.execute('UPDATE admin SET username = ?, password_hash = ? WHERE id = ?', (admin_user, generate_password_hash(admin_pass), row['id']))
-else:
-    cursor.execute('INSERT INTO admin (username, password_hash) VALUES (?, ?)', (admin_user, generate_password_hash(admin_pass)))
-
-cursor.execute('''
-    INSERT INTO system_config (key, value) VALUES ('server_domain', ?)
-    ON CONFLICT(key) DO UPDATE SET value = excluded.value
-''', (domain,))
-cursor.execute('''
-    INSERT INTO system_config (key, value) VALUES ('panel_port', ?)
-    ON CONFLICT(key) DO UPDATE SET value = excluded.value
-''', (panel_port,))
-cursor.execute('''
-    INSERT INTO system_config (key, value) VALUES ('panel_path', ?)
-    ON CONFLICT(key) DO UPDATE SET value = excluded.value
-''', (panel_path,))
-
-conn.commit()
-
-conn.close()
-app.sync_ipsec_secrets()
-"
+    "${INSTALL_DIR}/bin/ike-ui" --setup-initial "$DOMAIN" "$PANEL_PORT" "$PANEL_PATH" "$ADMIN_USER" "$ADMIN_PASS"
 
     cat > /etc/systemd/system/ike-ui.service << SERVICE_EOF
 [Unit]
@@ -1248,14 +1326,14 @@ After=network.target strongswan.service strongswan-starter.service
 [Service]
 Type=simple
 User=root
-WorkingDirectory=${INSTALL_DIR}/panel
+WorkingDirectory=${INSTALL_DIR}
 Environment="SERVER_DOMAIN=${DOMAIN}"
 Environment="DB_PATH=${DB_PATH}"
 Environment="SECRETS_PATH=${SECRETS_PATH}"
 Environment="SWANCTL_SECRETS_PATH=${SWANCTL_SECRETS_PATH}"
 Environment="SECRET_KEY_PATH=${SECRET_KEY_PATH}"
 Environment="HOME=${INSTALL_DIR}"
-ExecStart=${INSTALL_DIR}/venv/bin/gunicorn --workers 1 --threads 16 --worker-class gthread --worker-connections 1000 --timeout 30 --graceful-timeout 2 -b 127.0.0.1:8000 app:app
+ExecStart=${INSTALL_DIR}/bin/ike-ui
 Restart=always
 RestartSec=3
 TimeoutStopSec=5s
@@ -1515,23 +1593,21 @@ update_ike_ui() {
     chmod +x "${INSTALL_DIR}/install.sh" 2>/dev/null || true
     setup_cli_shortcut
 
-    echo -e "${CYAN}[2/4] Updating Python dependencies...${NC}"
-    if [ ! -d "${INSTALL_DIR}/venv" ]; then
-        python3 -m venv "${INSTALL_DIR}/venv"
+    echo -e "${CYAN}[2/4] Downloading IKE-UI Rust binary...${NC}"
+    if [[ "$target_channel" == "dev" || "$target_channel" == "main" || "$target_channel" == "commit" || "$target_channel" == "2" ]] && command -v cargo >/dev/null 2>&1 && [ -f "${INSTALL_DIR}/panel-rs/Cargo.toml" ]; then
+        (cd "${INSTALL_DIR}/panel-rs" && cargo build --release) && mkdir -p "${INSTALL_DIR}/bin" && cp -f "${INSTALL_DIR}/panel-rs/target/release/ike-ui" "${INSTALL_DIR}/bin/ike-ui" && chmod 755 "${INSTALL_DIR}/bin/ike-ui"
+    else
+        install_ike_ui_binary "${latest_tag}" || install_ike_ui_binary
     fi
-    "${INSTALL_DIR}/venv/bin/pip" install --disable-pip-version-check --no-cache-dir -r "${INSTALL_DIR}/panel/requirements.txt" >/dev/null
-    echo -e "${GREEN}[+] Python dependencies updated.${NC}"
+    echo -e "${GREEN}[+] IKE-UI binary updated.${NC}"
 
     echo -e "${CYAN}[3/4] Running database migrations...${NC}"
-    "${INSTALL_DIR}/venv/bin/python" -c "
-import sys
-sys.path.insert(0, '${INSTALL_DIR}/panel')
-import app
-app.init_db()
-app.set_system_config('update_available', '0')
-app.set_system_config('is_newer_commit', '0')
-app.set_system_config('last_update_check', '0')
-"
+    SERVER_DOMAIN="$(get_current_domain)" DB_PATH="${DB_PATH}" SECRETS_PATH="${SECRETS_PATH}" \
+    SWANCTL_SECRETS_PATH="${SWANCTL_SECRETS_PATH}" SECRET_KEY_PATH="${SECRET_KEY_PATH}" \
+    "${INSTALL_DIR}/bin/ike-ui" --init-db
+    set_db_config update_available 0
+    set_db_config is_newer_commit 0
+    set_db_config last_update_check 0
     echo -e "${GREEN}[+] Database schema verified and updated.${NC}"
 
     configure_strongswan_plugins
@@ -1588,7 +1664,7 @@ app.set_system_config('last_update_check', '0')
     fi
 
     if [ -f "${DB_PATH}" ] && [ -n "$cur_port" ]; then
-        DB_PATH="${DB_PATH}" CFG_VAL="${cur_port}" python3 -c "import os, sqlite3; conn=sqlite3.connect(os.environ['DB_PATH']); cursor=conn.cursor(); cursor.execute(\"INSERT INTO system_config (key, value) VALUES ('panel_port', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value\", (os.environ['CFG_VAL'],)); conn.commit(); conn.close()" 2>/dev/null || true
+        set_db_config panel_port "$cur_port"
     fi
 
     if [ -d "${DB_DIR}" ]; then
@@ -1598,33 +1674,7 @@ app.set_system_config('last_update_check', '0')
         chmod 600 "${DB_PATH}" 2>/dev/null || true
     fi
 
-    if [ -f /etc/systemd/system/ike-ui.service ]; then
-        sed -i 's|gunicorn .* app:app|gunicorn --workers 1 --threads 16 --worker-class gthread --worker-connections 1000 --timeout 30 --graceful-timeout 2 -b 127.0.0.1:8000 app:app|g' /etc/systemd/system/ike-ui.service
-        if ! grep -q "Environment=\"HOME=" /etc/systemd/system/ike-ui.service; then
-            sed -i '/SECRET_KEY_PATH=/a Environment="HOME=/opt/ike-ui"' /etc/systemd/system/ike-ui.service
-        fi
-        if ! grep -q "TimeoutStopSec=" /etc/systemd/system/ike-ui.service; then
-            sed -i '/RestartSec=/a TimeoutStopSec=5s' /etc/systemd/system/ike-ui.service
-        fi
-        if ! grep -q "PrivateTmp=" /etc/systemd/system/ike-ui.service; then
-            sed -i '/TimeoutStopSec=/a PrivateTmp=true' /etc/systemd/system/ike-ui.service
-        fi
-        if ! grep -q "SWANCTL_SECRETS_PATH=" /etc/systemd/system/ike-ui.service; then
-            sed -i '/SECRETS_PATH=/a Environment="SWANCTL_SECRETS_PATH=/etc/swanctl/conf.d/secrets.conf"' /etc/systemd/system/ike-ui.service
-        fi
-        if ! grep -q "ProtectSystem=" /etc/systemd/system/ike-ui.service; then
-            sed -i '/PrivateTmp=/a ProtectHome=true\nProtectSystem=strict\nReadWritePaths=/opt/ike-ui /etc/strongswan-panel -/etc/swanctl/conf.d -/etc/ipsec.secrets /etc/nginx/sites-available /etc/nginx/sites-enabled\nNoNewPrivileges=true\nCapabilityBoundingSet=CAP_NET_ADMIN CAP_NET_RAW CAP_DAC_OVERRIDE CAP_KILL\nProtectKernelModules=true\nProtectKernelTunables=true\nProtectControlGroups=true\nProtectKernelLogs=true\nRestrictRealtime=true\nLockPersonality=true' /etc/systemd/system/ike-ui.service
-        else
-            sed -i 's| /etc/ipsec.secrets| -/etc/ipsec.secrets|g' /etc/systemd/system/ike-ui.service
-            sed -i 's| --/etc/ipsec.secrets| -/etc/ipsec.secrets|g' /etc/systemd/system/ike-ui.service
-            if ! grep -q "/etc/swanctl/conf.d" /etc/systemd/system/ike-ui.service; then
-                sed -i 's|^ReadWritePaths=.*|& -/etc/swanctl/conf.d|' /etc/systemd/system/ike-ui.service
-            fi
-            if grep -q "^CapabilityBoundingSet=" /etc/systemd/system/ike-ui.service && ! grep -q "^CapabilityBoundingSet=.*CAP_NET_RAW" /etc/systemd/system/ike-ui.service; then
-                sed -i 's|^CapabilityBoundingSet=.*|& CAP_NET_RAW|' /etc/systemd/system/ike-ui.service
-            fi
-        fi
-    fi
+    migrate_service_to_rust || true
     systemctl daemon-reload
     systemctl restart ike-ui.service
 
@@ -1721,18 +1771,11 @@ reset_admin_credentials() {
     echo -e "${BOLD}Administrator Credentials Manager${NC}"
     echo ""
     echo -e "${CYAN}[*] Existing Administrators:${NC}"
-    "${INSTALL_DIR}/venv/bin/python" -c "
-import sys
-sys.path.insert(0, '${INSTALL_DIR}/panel')
-import app
-conn = app.get_db()
-cursor = conn.cursor()
-cursor.execute('SELECT id, username FROM admin ORDER BY id ASC')
-rows = cursor.fetchall()
-conn.close()
-for r in rows:
-    print(f'   • {r[\"username\"]} (ID: {r[\"id\"]})')
-" 2>/dev/null || true
+    if [ -f "${DB_PATH}" ] && command -v sqlite3 >/dev/null 2>&1; then
+        sqlite3 "${DB_PATH}" "SELECT '   • ' || username || ' (ID: ' || id || ')' FROM admin ORDER BY id ASC;" 2>/dev/null || true
+    elif [ -x "${INSTALL_DIR}/bin/ike-ui" ]; then
+        DB_PATH="${DB_PATH}" "${INSTALL_DIR}/bin/ike-ui" --get-admin 2>/dev/null | sed 's/^/   • /' || true
+    fi
     echo ""
     read -rp "Enter Admin Username to add/reset [default: admin]: " NEW_USER
     NEW_USER=${NEW_USER:-admin}
@@ -1742,27 +1785,8 @@ for r in rows:
         echo -e "${RED}[X] Password cannot be empty.${NC}"
         return
     fi
-    NEW_USER="${NEW_USER}" NEW_PASS="${NEW_PASS}" "${INSTALL_DIR}/venv/bin/python" -c "
-import os, sys
-sys.path.insert(0, '${INSTALL_DIR}/panel')
-import app
-import datetime
-from werkzeug.security import generate_password_hash
-new_user = os.environ.get('NEW_USER', 'admin')
-new_pass = os.environ.get('NEW_PASS', '')
-conn = app.get_db()
-cursor = conn.cursor()
-cursor.execute('SELECT id FROM admin WHERE username = ?', (new_user,))
-row = cursor.fetchone()
-if row:
-    cursor.execute('UPDATE admin SET password_hash = ? WHERE id = ?', (generate_password_hash(new_pass), row['id']))
-else:
-    now = datetime.datetime.now().strftime('%Y-%m-%d %H:%M:%S')
-    cursor.execute('INSERT INTO admin (username, password_hash, created_at) VALUES (?, ?, ?)', (new_user, generate_password_hash(new_pass), now))
-conn.commit()
-conn.close()
-print(f'[+] Administrator credentials for \'{new_user}\' updated successfully.')
-"
+    DB_PATH="${DB_PATH}" "${INSTALL_DIR}/bin/ike-ui" --reset-admin "$NEW_USER" "$NEW_PASS"
+    echo -e "${GREEN}[+] Administrator credentials for '${NEW_USER}' updated successfully.${NC}"
 }
 
 change_panel_path() {
@@ -1828,7 +1852,7 @@ change_panel_path() {
     systemctl reload nginx
 
     if [ -f "${DB_PATH}" ]; then
-        DB_PATH="${DB_PATH}" CFG_VAL="${NEW_PATH}" python3 -c "import os, sqlite3; conn=sqlite3.connect(os.environ['DB_PATH']); cursor=conn.cursor(); cursor.execute(\"INSERT INTO system_config (key, value) VALUES ('panel_path', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value\", (os.environ['CFG_VAL'],)); conn.commit(); conn.close()" 2>/dev/null || true
+        set_db_config panel_path "$NEW_PATH"
     fi
 
     local new_path_str=""
@@ -1914,7 +1938,7 @@ change_panel_port() {
     systemctl reload nginx
 
     if [ -f "${DB_PATH}" ]; then
-        DB_PATH="${DB_PATH}" CFG_VAL="${NEW_PORT}" python3 -c "import os, sqlite3; conn=sqlite3.connect(os.environ['DB_PATH']); cursor=conn.cursor(); cursor.execute(\"INSERT INTO system_config (key, value) VALUES ('panel_port', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value\", (os.environ['CFG_VAL'],)); conn.commit(); conn.close()" 2>/dev/null || true
+        set_db_config panel_port "$NEW_PORT"
     fi
 
     local new_port_str=""
@@ -2057,7 +2081,7 @@ change_server_domain() {
         sed -i "s|Environment=\"SERVER_DOMAIN=.*\"|Environment=\"SERVER_DOMAIN=${NEW_DOMAIN}\"|g" /etc/systemd/system/ike-ui.service
     fi
     if [ -f "${DB_PATH}" ]; then
-        DB_PATH="${DB_PATH}" CFG_VAL="${NEW_DOMAIN}" python3 -c "import os, sqlite3; conn=sqlite3.connect(os.environ['DB_PATH']); cursor=conn.cursor(); cursor.execute(\"INSERT INTO system_config (key, value) VALUES ('server_domain', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value\", (os.environ['CFG_VAL'],)); conn.commit(); conn.close()" 2>/dev/null || true
+        set_db_config server_domain "$NEW_DOMAIN"
     fi
 
     generate_nginx_config "$NEW_DOMAIN" "$cur_port" "$cur_path"
@@ -2279,8 +2303,17 @@ case "$1" in
         show_help
         exit 0
         ;;
+    --migrate-rust)
+        migrate_service_to_rust
+        exit $?
+        ;;
     --apply-firewall)
         apply_firewall
+        if [ -f /etc/systemd/system/ike-ui.service ] && { [ ! -x "${INSTALL_DIR}/bin/ike-ui" ] || grep -q "gunicorn" /etc/systemd/system/ike-ui.service 2>/dev/null; }; then
+            if [ "${IKE_SKIP_MIGRATE_RUST:-0}" != "1" ]; then
+                migrate_service_to_rust || true
+            fi
+        fi
         exit 0
         ;;
 esac

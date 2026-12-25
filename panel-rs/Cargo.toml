@@ -1,0 +1,44 @@
+[package]
+name = "ike-ui"
+version = "2.0.0"
+edition = "2021"
+
+[profile.release]
+opt-level = "s"
+lto = "thin"
+codegen-units = 1
+strip = true
+
+[dependencies]
+axum = { version = "0.8", features = ["multipart", "macros"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "signal", "net", "time", "process", "fs", "sync"] }
+tokio-stream = "0.1"
+futures-util = "0.3"
+tower = { version = "0.5", features = ["util"] }
+tower-http = { version = "0.6", features = ["limit"] }
+rusqlite = { version = "0.32", features = ["bundled", "backup"] }
+minijinja = { version = "2", features = ["builtins", "json", "urlencode"] }
+minijinja-contrib = { version = "2", features = ["pycompat"] }
+include_dir = "0.7"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+chrono = { version = "0.4", features = ["clock"] }
+regex = "1"
+rand = "0.8"
+base64 = "0.22"
+hex = "0.4"
+url = "2"
+urlencoding = "2"
+sha2 = "0.10"
+sha1 = "0.10"
+hmac = "0.12"
+subtle = "2"
+scrypt = { version = "0.11", default-features = false }
+pbkdf2 = { version = "0.12", features = ["simple"] }
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json", "stream"] }
+flate2 = "1"
+tar = "0.4"
+libc = "0.2"
+
+[dev-dependencies]
+http-body-util = "0.1"

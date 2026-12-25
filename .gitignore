@@ -10,3 +10,4 @@ venv/
 graphify-out/
 .graphify*
 .agents/
+panel-rs/target/
