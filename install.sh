@@ -950,6 +950,9 @@ migrate_service_to_rust() {
         if ! grep -q "CapabilityBoundingSet=.*CAP_NET_RAW" /etc/systemd/system/ike-ui.service; then
             sed -i 's|^CapabilityBoundingSet=.*|& CAP_NET_RAW|' /etc/systemd/system/ike-ui.service 2>/dev/null || true
         fi
+        if grep -q "^ReadWritePaths=" /etc/systemd/system/ike-ui.service && ! grep -q "/var/log/nginx" /etc/systemd/system/ike-ui.service; then
+            sed -i 's|^ReadWritePaths=.*|& -/var/log/nginx|' /etc/systemd/system/ike-ui.service 2>/dev/null || true
+        fi
         systemctl daemon-reload 2>/dev/null || true
     fi
 
@@ -1340,7 +1343,7 @@ TimeoutStopSec=5s
 PrivateTmp=true
 ProtectHome=true
 ProtectSystem=strict
-ReadWritePaths=${INSTALL_DIR} ${DB_DIR} -${SWANCTL_CONF_DIR} -/etc/ipsec.secrets /etc/nginx/sites-available /etc/nginx/sites-enabled
+ReadWritePaths=${INSTALL_DIR} ${DB_DIR} -${SWANCTL_CONF_DIR} -/etc/ipsec.secrets /etc/nginx/sites-available /etc/nginx/sites-enabled -/var/log/nginx
 NoNewPrivileges=true
 CapabilityBoundingSet=CAP_NET_ADMIN CAP_NET_RAW CAP_DAC_OVERRIDE CAP_KILL
 ProtectKernelModules=true

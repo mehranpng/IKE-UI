@@ -177,7 +177,7 @@ server {{
             }
             return Err(e.to_string());
         }
-        match Command::new("nginx").arg("-t").output() {
+        match Command::new("nginx").args(["-t", "-e", "/dev/stderr"]).output() {
             Ok(out) if !out.status.success() => {
                 if backup_path.exists() {
                     let _ = fs::copy(&backup_path, conf_path);
