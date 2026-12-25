@@ -17,6 +17,9 @@ import io
 import tempfile
 import hashlib
 import hmac
+import socket
+import struct
+from collections import deque
 from functools import wraps
 from urllib.parse import quote, unquote, urlparse
 import ipaddress
@@ -89,7 +92,7 @@ def get_persistent_secret_key():
 
 get_secret_key = get_persistent_secret_key
 
-APP_VERSION = "1.12.3"
+APP_VERSION = "1.12.4"
 
 SUB_SESSION_LIFETIME = 3 * 24 * 3600
 
@@ -299,6 +302,9 @@ def inject_globals():
 prev_cpu_times = None
 prev_net_bytes = None
 prev_net_time = None
+_sys_metrics_lock = threading.Lock()
+_sys_metrics_cache = None
+_sys_metrics_time = 0.0
 
 def get_cpu_raw():
     try:
@@ -334,125 +340,196 @@ def format_speed(bps):
     else:
         return f"{bps / (1024 * 1024):.2f} MB/s"
 
-def get_system_metrics():
-    global prev_cpu_times, prev_net_bytes, prev_net_time
+def get_system_metrics(ttl=1.5):
+    global prev_cpu_times, prev_net_bytes, prev_net_time, _sys_metrics_cache, _sys_metrics_time
     now = time.time()
 
-    try:
-        total, used, free = shutil.disk_usage('/')
-        disk_pct = round((used / total) * 100, 1)
-        disk_used_gb = round(used / (1024**3), 1)
-        disk_total_gb = round(total / (1024**3), 1)
-    except Exception:
-        disk_pct, disk_used_gb, disk_total_gb = 0, 0, 0
+    with _sys_metrics_lock:
+        if _sys_metrics_cache is not None and (now - _sys_metrics_time) < ttl:
+            return _sys_metrics_cache
 
-    try:
-        mem = {}
-        with open('/proc/meminfo') as f:
-            for line in f:
-                parts = line.split(':')
-                if len(parts) == 2:
-                    mem[parts[0].strip()] = int(parts[1].split()[0])
-        mem_total = mem.get('MemTotal', 1)
-        mem_avail = mem.get('MemAvailable', mem.get('MemFree', 0))
-        mem_used = mem_total - mem_avail
-        ram_pct = round((mem_used / mem_total) * 100, 1)
-        ram_used_gb = round(mem_used / 1024 / 1024, 2)
-        ram_total_gb = round(mem_total / 1024 / 1024, 2)
-    except Exception:
-        ram_pct, ram_used_gb, ram_total_gb = 0, 0, 0
+        try:
+            total, used, free = shutil.disk_usage('/')
+            disk_pct = round((used / total) * 100, 1)
+            disk_used_gb = round(used / (1024**3), 1)
+            disk_total_gb = round(total / (1024**3), 1)
+        except Exception:
+            disk_pct, disk_used_gb, disk_total_gb = 0, 0, 0
 
-    curr_idle, curr_total = get_cpu_raw()
-    cpu_pct = 0.0
-    if prev_cpu_times:
-        p_idle, p_total = prev_cpu_times
-        d_idle = curr_idle - p_idle
-        d_total = curr_total - p_total
-        if d_total > 0:
-            cpu_pct = round(max(0.0, min(100.0, (1.0 - (d_idle / d_total)) * 100)), 1)
-    prev_cpu_times = (curr_idle, curr_total)
+        try:
+            mem = {}
+            with open('/proc/meminfo') as f:
+                for line in f:
+                    parts = line.split(':')
+                    if len(parts) == 2:
+                        mem[parts[0].strip()] = int(parts[1].split()[0])
+            mem_total = mem.get('MemTotal', 1)
+            mem_avail = mem.get('MemAvailable', mem.get('MemFree', 0))
+            mem_used = mem_total - mem_avail
+            ram_pct = round((mem_used / mem_total) * 100, 1)
+            ram_used_gb = round(mem_used / 1024 / 1024, 2)
+            ram_total_gb = round(mem_total / 1024 / 1024, 2)
+        except Exception:
+            ram_pct, ram_used_gb, ram_total_gb = 0, 0, 0
 
-    curr_rx, curr_tx = get_net_raw()
-    rx_spd, tx_spd = "0 B/s", "0 B/s"
-    if prev_net_bytes and prev_net_time:
-        dt = now - prev_net_time
-        if dt > 0:
-            p_rx, p_tx = prev_net_bytes
-            rx_spd = format_speed(max(0, curr_rx - p_rx) / dt)
-            tx_spd = format_speed(max(0, curr_tx - p_tx) / dt)
-    prev_net_bytes = (curr_rx, curr_tx)
-    prev_net_time = now
+        curr_idle, curr_total = get_cpu_raw()
+        cpu_pct = 0.0
+        if prev_cpu_times:
+            p_idle, p_total = prev_cpu_times
+            d_idle = curr_idle - p_idle
+            d_total = curr_total - p_total
+            if d_total > 0:
+                cpu_pct = round(max(0.0, min(100.0, (1.0 - (d_idle / d_total)) * 100)), 1)
+        prev_cpu_times = (curr_idle, curr_total)
 
-    cpu_cores = os.cpu_count() or 1
+        curr_rx, curr_tx = get_net_raw()
+        rx_spd, tx_spd = "0 B/s", "0 B/s"
+        if prev_net_bytes and prev_net_time:
+            dt = now - prev_net_time
+            if dt > 0:
+                p_rx, p_tx = prev_net_bytes
+                rx_spd = format_speed(max(0, curr_rx - p_rx) / dt)
+                tx_spd = format_speed(max(0, curr_tx - p_tx) / dt)
+        prev_net_bytes = (curr_rx, curr_tx)
+        prev_net_time = now
 
-    return {
-        "cpu_percent": cpu_pct,
-        "cpu_cores": cpu_cores,
-        "ram_used_gb": ram_used_gb,
-        "ram_total_gb": ram_total_gb,
-        "ram_percent": ram_pct,
-        "disk_used_gb": disk_used_gb,
-        "disk_total_gb": disk_total_gb,
-        "disk_percent": disk_pct,
-        "net_rx": rx_spd,
-        "net_tx": tx_spd
-    }
+        cpu_cores = os.cpu_count() or 1
 
-get_system_metrics()
+        _sys_metrics_cache = {
+            "cpu_percent": cpu_pct,
+            "cpu_cores": cpu_cores,
+            "ram_used_gb": ram_used_gb,
+            "ram_total_gb": ram_total_gb,
+            "ram_percent": ram_pct,
+            "disk_used_gb": disk_used_gb,
+            "disk_total_gb": disk_total_gb,
+            "disk_percent": disk_pct,
+            "net_rx": rx_spd,
+            "net_tx": tx_spd
+        }
+        _sys_metrics_time = now
+        return _sys_metrics_cache
+
+get_system_metrics(ttl=0)
+
+_db_init_lock = threading.Lock()
+_db_wal_initialized_key = None
+_system_config_lock = threading.Lock()
+_system_config_cache = {}
+_system_config_cache_time = 0.0
+SYSTEM_CONFIG_CACHE_TTL = 5.0
+
+def _invalidate_system_config_cache():
+    global _system_config_cache_time
+    with _system_config_lock:
+        _system_config_cache.clear()
+        _system_config_cache_time = 0.0
 
 def get_db():
-    db_dir = os.path.dirname(os.path.abspath(DB_PATH))
-    os.makedirs(db_dir, exist_ok=True)
+    global _db_wal_initialized_key
+    db_path = os.path.abspath(DB_PATH)
+    needs_init = False
     try:
-        os.chmod(db_dir, 0o700)
-    except Exception:
-        pass
-    conn = sqlite3.connect(DB_PATH, timeout=30.0, check_same_thread=False)
-    conn.row_factory = sqlite3.Row
-    conn.execute("PRAGMA journal_mode=WAL;")
-    conn.execute("PRAGMA busy_timeout=30000;")
-    conn.execute("PRAGMA synchronous=NORMAL;")
-    if os.path.exists(DB_PATH):
+        st = os.stat(db_path)
+        current_key = (db_path, st.st_ino)
+        if _db_wal_initialized_key != current_key:
+            needs_init = True
+    except OSError:
+        needs_init = True
+        current_key = None
+
+    if needs_init:
+        db_dir = os.path.dirname(db_path)
+        os.makedirs(db_dir, exist_ok=True)
         try:
-            os.chmod(DB_PATH, 0o600)
+            os.chmod(db_dir, 0o700)
         except Exception:
             pass
+
+    conn = sqlite3.connect(db_path, timeout=30.0, check_same_thread=False)
+    conn.row_factory = sqlite3.Row
+    conn.execute("PRAGMA busy_timeout=30000;")
+    conn.execute("PRAGMA synchronous=NORMAL;")
+
+    if needs_init:
+        with _db_init_lock:
+            try:
+                conn.execute("PRAGMA journal_mode=WAL;")
+                if os.path.exists(db_path):
+                    try:
+                        os.chmod(db_path, 0o600)
+                    except Exception:
+                        pass
+                    st = os.stat(db_path)
+                    _db_wal_initialized_key = (db_path, st.st_ino)
+            except Exception:
+                pass
     return conn
 
-def get_db_usernames():
+def get_db_usernames(cursor=None):
+    own_conn = None
     try:
-        conn = get_db()
-        cursor = conn.cursor()
+        if cursor is None:
+            own_conn = get_db()
+            cursor = own_conn.cursor()
         cursor.execute("SELECT username FROM users")
-        usernames = {row["username"] for row in cursor.fetchall()}
-        conn.close()
-        return usernames
+        return {row["username"] for row in cursor.fetchall()}
     except Exception:
         return set()
+    finally:
+        if own_conn is not None:
+            try:
+                own_conn.close()
+            except Exception:
+                pass
 
-def get_system_config(key, default="1"):
+def _load_system_config_cache(force=False):
+    global _system_config_cache_time
+    now = time.time()
+    with _system_config_lock:
+        if not force and _system_config_cache_time > 0 and (now - _system_config_cache_time) < SYSTEM_CONFIG_CACHE_TTL:
+            return _system_config_cache
     try:
         conn = get_db()
         cursor = conn.cursor()
-        cursor.execute("SELECT value FROM system_config WHERE key = ?", (key,))
-        row = cursor.fetchone()
+        cursor.execute("SELECT key, value FROM system_config")
+        rows = cursor.fetchall()
         conn.close()
-        if row and row["value"] is not None:
-            return row["value"]
-        return default
+        fresh = {row["key"]: row["value"] for row in rows if row["value"] is not None}
+        with _system_config_lock:
+            _system_config_cache.clear()
+            _system_config_cache.update(fresh)
+            _system_config_cache_time = now
+            return _system_config_cache
     except Exception:
-        return default
+        with _system_config_lock:
+            return _system_config_cache
+
+def get_system_config(key, default="1"):
+    cache = _load_system_config_cache()
+    with _system_config_lock:
+        val = cache.get(key)
+    if val is not None:
+        return val
+    return default
 
 def set_system_config(key, value):
+    global _system_config_cache_time
+    str_val = str(value)
     try:
         conn = get_db()
         cursor = conn.cursor()
         cursor.execute("""
             INSERT INTO system_config (key, value) VALUES (?, ?)
             ON CONFLICT(key) DO UPDATE SET value = excluded.value
-        """, (key, str(value)))
+        """, (key, str_val))
         conn.commit()
         conn.close()
+        with _system_config_lock:
+            _system_config_cache[key] = str_val
+            if _system_config_cache_time == 0.0:
+                _system_config_cache_time = time.time()
+        invalidate_sse_snapshot()
     except Exception as e:
         print(f"[!] Error setting config {key}: {e}", file=sys.stderr)
 
@@ -1606,14 +1683,218 @@ def update_user_live_speed(username, total_in, total_out):
             }
 
 cached_online_users = {}
-cached_online_time = 0
+cached_online_time = 0.0
 online_cache_lock = threading.Lock()
+_sse_snapshot_lock = threading.Lock()
+_sse_snapshot_json = None
+_sse_snapshot_time = 0.0
+
+def invalidate_sse_snapshot():
+    global _sse_snapshot_time, _sse_snapshot_json
+    with _sse_snapshot_lock:
+        _sse_snapshot_time = 0.0
+        _sse_snapshot_json = None
+
+def set_online_cache(online_dict):
+    global cached_online_users, cached_online_time
+    with online_cache_lock:
+        cached_online_users = online_dict if isinstance(online_dict, dict) else {}
+        cached_online_time = time.time()
 
 def invalidate_online_cache():
     global cached_online_time, cached_online_users
     with online_cache_lock:
-        cached_online_time = 0
+        cached_online_time = 0.0
         cached_online_users = {}
+    invalidate_sse_snapshot()
+
+def prune_live_speeds(active_usernames, active_sa_ids, grace_seconds=60.0):
+    now_t = time.time()
+    with user_speed_lock:
+        stale_users = [
+            uname for uname, info in user_live_speeds.items()
+            if uname not in active_usernames and (now_t - info.get('last_time', 0)) > grace_seconds
+        ]
+        for uname in stale_users:
+            del user_live_speeds[uname]
+    with sa_speed_lock:
+        stale_sas = [
+            sa_id for sa_id, info in sa_live_speeds.items()
+            if sa_id not in active_sa_ids and (now_t - info.get('last_time', 0)) > grace_seconds
+        ]
+        for sa_id in stale_sas:
+            del sa_live_speeds[sa_id]
+
+_VICI_SOCK_PATHS = ("/run/charon.vici", "/var/run/charon.vici")
+_VICI_CMD_REQUEST = 0
+_VICI_CMD_RESPONSE = 1
+_VICI_EVENT_REGISTER = 3
+_VICI_EVENT_CONFIRM = 5
+_VICI_EVENT = 7
+_VICI_SECTION_START = 1
+_VICI_SECTION_END = 2
+_VICI_KEY_VALUE = 3
+_VICI_LIST_START = 4
+_VICI_LIST_ITEM = 5
+_VICI_LIST_END = 6
+_VICI_MAX_PACKET_LEN = 16 * 1024 * 1024
+
+def _vici_recv_exact(sock, size):
+    chunks = []
+    remaining = size
+    while remaining > 0:
+        chunk = sock.recv(remaining)
+        if not chunk:
+            raise ConnectionError("Unexpected EOF from VICI socket")
+        chunks.append(chunk)
+        remaining -= len(chunk)
+    return b"".join(chunks)
+
+def _vici_send_packet(sock, pkt_type, name="", msg=b""):
+    name_bytes = name.encode("utf-8") if isinstance(name, str) else name
+    if pkt_type in (_VICI_CMD_REQUEST, _VICI_EVENT_REGISTER, _VICI_EVENT):
+        payload = bytes([pkt_type, len(name_bytes)]) + name_bytes + msg
+    else:
+        payload = bytes([pkt_type]) + msg
+    sock.sendall(struct.pack(">I", len(payload)) + payload)
+
+def _vici_recv_packet(sock):
+    header = _vici_recv_exact(sock, 4)
+    (pkt_len,) = struct.unpack(">I", header)
+    if pkt_len < 1 or pkt_len > _VICI_MAX_PACKET_LEN:
+        raise ValueError(f"Invalid VICI packet length: {pkt_len}")
+    payload = _vici_recv_exact(sock, pkt_len)
+    pkt_type = payload[0]
+    pos = 1
+    name = ""
+    if pkt_type in (_VICI_CMD_REQUEST, _VICI_EVENT_REGISTER, _VICI_EVENT):
+        if pos >= pkt_len:
+            raise ValueError("Truncated VICI packet name length")
+        name_len = payload[pos]
+        pos += 1
+        if pos + name_len > pkt_len:
+            raise ValueError("Truncated VICI packet name")
+        name = payload[pos:pos + name_len].decode("utf-8", errors="replace")
+        pos += name_len
+    return pkt_type, name, payload[pos:]
+
+def _vici_decode_message(data):
+    root = {}
+    stack = [root]
+    current_list = None
+    pos = 0
+    n = len(data)
+    while pos < n:
+        elem_type = data[pos]
+        pos += 1
+        if elem_type == _VICI_SECTION_START:
+            if pos >= n:
+                raise ValueError("Truncated VICI section start")
+            klen = data[pos]
+            pos += 1
+            if pos + klen > n:
+                raise ValueError("Truncated VICI section name")
+            key = data[pos:pos + klen].decode("utf-8", errors="replace")
+            pos += klen
+            section = {}
+            parent = stack[-1]
+            if key in parent:
+                if isinstance(parent[key], list):
+                    parent[key].append(section)
+                else:
+                    parent[key] = [parent[key], section]
+            else:
+                parent[key] = section
+            stack.append(section)
+        elif elem_type == _VICI_SECTION_END:
+            if len(stack) > 1:
+                stack.pop()
+        elif elem_type == _VICI_KEY_VALUE:
+            if pos >= n:
+                raise ValueError("Truncated VICI key length")
+            klen = data[pos]
+            pos += 1
+            if pos + klen + 2 > n:
+                raise ValueError("Truncated VICI key/value header")
+            key = data[pos:pos + klen].decode("utf-8", errors="replace")
+            pos += klen
+            (vlen,) = struct.unpack(">H", data[pos:pos + 2])
+            pos += 2
+            if pos + vlen > n:
+                raise ValueError("Truncated VICI value")
+            val = data[pos:pos + vlen].decode("utf-8", errors="replace")
+            pos += vlen
+            stack[-1][key] = val
+        elif elem_type == _VICI_LIST_START:
+            if pos >= n:
+                raise ValueError("Truncated VICI list length")
+            klen = data[pos]
+            pos += 1
+            if pos + klen > n:
+                raise ValueError("Truncated VICI list name")
+            key = data[pos:pos + klen].decode("utf-8", errors="replace")
+            pos += klen
+            current_list = []
+            stack[-1][key] = current_list
+        elif elem_type == _VICI_LIST_ITEM:
+            if pos + 2 > n:
+                raise ValueError("Truncated VICI list item length")
+            (vlen,) = struct.unpack(">H", data[pos:pos + 2])
+            pos += 2
+            if pos + vlen > n:
+                raise ValueError("Truncated VICI list item value")
+            val = data[pos:pos + vlen].decode("utf-8", errors="replace")
+            pos += vlen
+            if current_list is not None:
+                current_list.append(val)
+        elif elem_type == _VICI_LIST_END:
+            current_list = None
+        else:
+            raise ValueError(f"Unknown VICI element type: {elem_type}")
+    return root
+
+def _vici_list_sas(sock_paths=None, timeout=2.0):
+    candidates = sock_paths if sock_paths is not None else _VICI_SOCK_PATHS
+    sock_path = None
+    for p in candidates:
+        if os.path.exists(p):
+            sock_path = p
+            break
+    if not sock_path:
+        return None
+
+    sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    sock.settimeout(timeout)
+    try:
+        sock.connect(sock_path)
+        _vici_send_packet(sock, _VICI_EVENT_REGISTER, "list-sa")
+        pkt_type, _, _ = _vici_recv_packet(sock)
+        if pkt_type != _VICI_EVENT_CONFIRM:
+            return None
+
+        _vici_send_packet(sock, _VICI_CMD_REQUEST, "list-sas")
+        results = []
+        while True:
+            pkt_type, name, body = _vici_recv_packet(sock)
+            if pkt_type == _VICI_EVENT and name == "list-sa":
+                msg = _vici_decode_message(body)
+                for conn_name, sa_val in msg.items():
+                    if isinstance(sa_val, list):
+                        for item in sa_val:
+                            if isinstance(item, dict):
+                                results.append((conn_name, item))
+                    elif isinstance(sa_val, dict):
+                        results.append((conn_name, sa_val))
+            elif pkt_type == _VICI_CMD_RESPONSE:
+                break
+            else:
+                return None
+        return results
+    finally:
+        try:
+            sock.close()
+        except Exception:
+            pass
 
 def _parse_vici_raw(text):
     """Parse `swanctl --list-sas --raw` output into a list of (conn_name, sa_dict) tuples."""
@@ -1762,12 +2043,20 @@ def _match_db_user(candidates, db_users_set, db_users_lower):
 
 def _fetch_online_users_swanctl(db_users_set, db_users_lower):
     online = {}
-    res = subprocess.run(["swanctl", "--list-sas", "--raw"], capture_output=True, text=True, check=False)
-    output = res.stdout or ""
-    if not output.strip():
-        return online
+    sa_entries = None
+    try:
+        sa_entries = _vici_list_sas()
+    except Exception:
+        sa_entries = None
 
-    for conn_name, sa in _parse_vici_raw(output):
+    if sa_entries is None:
+        res = subprocess.run(["swanctl", "--list-sas", "--raw"], capture_output=True, text=True, check=False)
+        output = res.stdout or ""
+        if not output.strip():
+            return online
+        sa_entries = _parse_vici_raw(output)
+
+    for conn_name, sa in sa_entries:
         state = str(sa.get("state", "")).upper()
         if state != "ESTABLISHED":
             continue
@@ -1926,10 +2215,11 @@ def _fetch_online_users_swanctl(db_users_set, db_users_lower):
 
     return online
 
-def fetch_online_users_raw():
+def fetch_online_users_raw(db_users=None):
     online = {}
     try:
-        db_users = get_db_usernames()
+        if db_users is None:
+            db_users = get_db_usernames()
         if not db_users:
             return online
 
@@ -2172,13 +2462,13 @@ def get_online_users(ttl=1.5):
     global cached_online_users, cached_online_time
     now = time.time()
     with online_cache_lock:
-        if (now - cached_online_time) < ttl and cached_online_users:
+        if cached_online_time > 0 and (now - cached_online_time) < ttl:
             return cached_online_users
 
     fresh_online = fetch_online_users_raw()
     with online_cache_lock:
         cached_online_users = fresh_online
-        cached_online_time = now
+        cached_online_time = time.time()
     return fresh_online
 
 last_seen_child_bytes = {}
@@ -2439,8 +2729,23 @@ def build_sing_box_config(active_proxies, vip_proxy_map):
 
 proxy_engine_lock = threading.Lock()
 sing_box_proc = None
+_sing_box_stderr_buf = deque(maxlen=40)
 last_proxy_routing_state = None
 sing_box_missing_warned = False
+
+def _drain_sing_box_stderr(pipe, buf):
+    try:
+        for line in iter(pipe.readline, b""):
+            txt = line.decode("utf-8", errors="ignore").strip()
+            if txt:
+                buf.append(txt[:256])
+    except Exception:
+        pass
+    finally:
+        try:
+            pipe.close()
+        except Exception:
+            pass
 
 def _list_proxy_ip_rules():
     vips = set()
@@ -2516,17 +2821,23 @@ def _stop_orphan_sing_box_procs(exclude_pid=None):
 def _stop_sing_box_proc():
     global sing_box_proc
     if sing_box_proc is not None:
+        proc = sing_box_proc
+        sing_box_proc = None
         try:
-            if sing_box_proc.poll() is None:
-                sing_box_proc.terminate()
+            if proc.poll() is None:
+                proc.terminate()
                 try:
-                    sing_box_proc.wait(timeout=3)
+                    proc.wait(timeout=3)
                 except subprocess.TimeoutExpired:
-                    sing_box_proc.kill()
-                    sing_box_proc.wait(timeout=2)
+                    proc.kill()
+                    proc.wait(timeout=2)
         except Exception:
             pass
-        sing_box_proc = None
+        if getattr(proc, "stderr", None):
+            try:
+                proc.stderr.close()
+            except Exception:
+                pass
     _stop_orphan_sing_box_procs()
 
 def cleanup_proxy_routing():
@@ -2658,7 +2969,15 @@ def reconcile_proxy_routing(online, users_rows, proxies_by_id):
         if new_state == last_proxy_routing_state and proc_alive:
             return
 
-        if proxies_sig != (last_proxy_routing_state[0] if last_proxy_routing_state else None) or not proc_alive or vips_sig != (last_proxy_routing_state[1] if last_proxy_routing_state else None):
+        prev_proxies_sig = last_proxy_routing_state[0] if last_proxy_routing_state else None
+        prev_vips_sig = last_proxy_routing_state[1] if last_proxy_routing_state else ()
+        only_vips_removed = (
+            proc_alive
+            and proxies_sig == prev_proxies_sig
+            and set(vips_sig).issubset(set(prev_vips_sig))
+        )
+
+        if not only_vips_removed and (proxies_sig != prev_proxies_sig or not proc_alive or vips_sig != prev_vips_sig):
             cfg = build_sing_box_config(relevant_proxies, vip_proxy_map)
             cfg_dir = os.path.dirname(PROXY_ENGINE_CONFIG_PATH)
             os.makedirs(cfg_dir, exist_ok=True)
@@ -2669,11 +2988,19 @@ def reconcile_proxy_routing(online, users_rows, proxies_by_id):
             os.replace(tmp_cfg, PROXY_ENGINE_CONFIG_PATH)
 
             _stop_sing_box_proc()
+            _sing_box_stderr_buf.clear()
             sing_box_proc = subprocess.Popen(
                 [SING_BOX_BIN, "run", "-c", PROXY_ENGINE_CONFIG_PATH],
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.PIPE
             )
+            if sing_box_proc.stderr is not None:
+                threading.Thread(
+                    target=_drain_sing_box_stderr,
+                    args=(sing_box_proc.stderr, _sing_box_stderr_buf),
+                    daemon=True,
+                    name="SingBoxStderrDrain"
+                ).start()
 
             tun_ready = False
             for _ in range(30):
@@ -2686,12 +3013,7 @@ def reconcile_proxy_routing(online, users_rows, proxies_by_id):
                 time.sleep(0.1)
 
             if not tun_ready:
-                err_txt = ""
-                if sing_box_proc.poll() is not None and sing_box_proc.stderr:
-                    try:
-                        err_txt = sing_box_proc.stderr.read().decode("utf-8", errors="ignore").strip()
-                    except Exception:
-                        pass
+                err_txt = " | ".join(_sing_box_stderr_buf).strip()
                 print(f"[!] sing-box failed to bring up {PROXY_TUN_IFACE}: {err_txt[:300]}", file=sys.stderr)
                 _clear_all_proxy_ip_rules()
                 _stop_sing_box_proc()
@@ -2892,20 +3214,61 @@ def accounting_daemon():
     global last_seen_child_bytes, accounting_state_loaded, accounting_startup_pending
     last_api_daemon_prune_time = 0
     last_auto_delete_check_time = 0
+    last_traffic_prune_time = 0
+    last_persisted_traffic = {}
+    last_persisted_online = {}
+    daemon_conn = None
+    daemon_conn_ino = None
+    db_abs_path = os.path.abspath(DB_PATH)
+    TRAFFIC_REFRESH_INTERVAL = 30.0
+    ONLINE_REFRESH_INTERVAL = 30.0
+
+    def _ensure_daemon_conn():
+        nonlocal daemon_conn, daemon_conn_ino
+        try:
+            cur_ino = os.stat(db_abs_path).st_ino
+        except OSError:
+            cur_ino = None
+        if daemon_conn is None or (cur_ino is not None and daemon_conn_ino is not None and cur_ino != daemon_conn_ino):
+            if daemon_conn is not None:
+                try:
+                    daemon_conn.close()
+                except Exception:
+                    pass
+            daemon_conn = get_db()
+            try:
+                daemon_conn_ino = os.stat(db_abs_path).st_ino
+            except OSError:
+                daemon_conn_ino = None
+        return daemon_conn
+
     while not shutdown_event.is_set():
         try:
+            conn = _ensure_daemon_conn()
+            cursor = conn.cursor()
+
+            cursor.execute("SELECT id, username, max_traffic_gb, used_traffic_bytes, expire_date, is_active, max_devices, proxy_id, inactive_since, dns_shield FROM users")
+            users = cursor.fetchall()
+            db_usernames = {u["username"] for u in users}
+
             vpn_enabled = (get_system_config("vpn_enabled", "1") == "1")
-            online = fetch_online_users_raw()
+            online = fetch_online_users_raw(db_users=db_usernames)
             if not vpn_enabled and online:
                 disconnect_all_sas()
                 online = {}
+            set_online_cache(online)
+
+            active_usernames = set(online.keys())
+            active_sa_ids = {
+                sa_id
+                for data in online.values()
+                for sa_id in data.get("sa_ids", [])
+            }
+            prune_live_speeds(active_usernames, active_sa_ids)
 
             now = datetime.datetime.now()
             now_str = now.strftime("%Y-%m-%d %H:%M:%S")
             now_ts = time.time()
-
-            conn = get_db()
-            cursor = conn.cursor()
 
             user_deltas = {}
 
@@ -2915,10 +3278,12 @@ def accounting_daemon():
                     FROM traffic_accounting
                 """)
                 for state in cursor.fetchall():
-                    last_seen_child_bytes[(state["username"], state["child_key"])] = {
+                    key = (state["username"], state["child_key"])
+                    last_seen_child_bytes[key] = {
                         "bytes": state["bytes_total"],
                         "last_seen": state["last_seen"]
                     }
+                    last_persisted_traffic[key] = (state["bytes_total"], state["last_seen"] or 0.0)
                 accounting_state_loaded = True
 
             current_state = {}
@@ -2945,31 +3310,60 @@ def accounting_daemon():
                         if delta > 0:
                             user_deltas[username] = user_deltas.get(username, 0) + delta
 
-                        cursor.execute("""
-                            INSERT OR REPLACE INTO traffic_accounting
-                                (username, child_key, bytes_total, last_seen)
-                            VALUES (?, ?, ?, ?)
-                        """, (username, child_key, curr_bytes, now_ts))
+                        persisted = last_persisted_traffic.get(state_key)
+                        if (
+                            persisted is None
+                            or persisted[0] != curr_bytes
+                            or (now_ts - persisted[1]) >= TRAFFIC_REFRESH_INTERVAL
+                        ):
+                            cursor.execute("""
+                                INSERT OR REPLACE INTO traffic_accounting
+                                    (username, child_key, bytes_total, last_seen)
+                                VALUES (?, ?, ?, ?)
+                            """, (username, child_key, curr_bytes, now_ts))
+                            last_persisted_traffic[state_key] = (curr_bytes, now_ts)
 
-            cursor.execute("""
-                DELETE FROM traffic_accounting
-                WHERE last_seen < ?
-            """, (now_ts - 86400,))
+            if (now_ts - last_traffic_prune_time) >= 300:
+                last_traffic_prune_time = now_ts
+                cutoff_ts = now_ts - 86400
+                cursor.execute("""
+                    DELETE FROM traffic_accounting
+                    WHERE last_seen < ?
+                """, (cutoff_ts,))
+                expired_keys = [k for k, v in last_seen_child_bytes.items() if v.get("last_seen", 0) < cutoff_ts]
+                for k in expired_keys:
+                    last_seen_child_bytes.pop(k, None)
+                    last_persisted_traffic.pop(k, None)
+                stale_persisted = [k for k, (_, ts) in last_persisted_traffic.items() if ts < cutoff_ts]
+                for k in stale_persisted:
+                    last_persisted_traffic.pop(k, None)
 
             for username, data in online.items():
                 client_ip = data.get("client_ip") or ""
-                if client_ip:
-                    cursor.execute("""
-                        UPDATE users
-                        SET last_online_at = ?, last_ip = ?
-                        WHERE username = ?
-                    """, (now_str, client_ip, username))
-                else:
-                    cursor.execute("""
-                        UPDATE users
-                        SET last_online_at = ?
-                        WHERE username = ?
-                    """, (now_str, username))
+                prev_on = last_persisted_online.get(username)
+                if (
+                    prev_on is None
+                    or (client_ip and prev_on[0] != client_ip)
+                    or (now_ts - prev_on[1]) >= ONLINE_REFRESH_INTERVAL
+                ):
+                    if client_ip:
+                        cursor.execute("""
+                            UPDATE users
+                            SET last_online_at = ?, last_ip = ?
+                            WHERE username = ?
+                        """, (now_str, client_ip, username))
+                    else:
+                        cursor.execute("""
+                            UPDATE users
+                            SET last_online_at = ?
+                            WHERE username = ?
+                        """, (now_str, username))
+                    last_persisted_online[username] = (client_ip or (prev_on[0] if prev_on else ""), now_ts)
+
+            if len(last_persisted_online) > len(active_usernames):
+                offline_persisted = [u for u in last_persisted_online if u not in active_usernames]
+                for u in offline_persisted:
+                    last_persisted_online.pop(u, None)
 
             for username, delta in user_deltas.items():
                 cursor.execute("""
@@ -2985,12 +3379,6 @@ def accounting_daemon():
                     ON CONFLICT(key) DO UPDATE SET value = CAST((CAST(COALESCE(system_config.value, '0') AS INTEGER) + excluded.value) AS TEXT)
                 """, (total_delta,))
 
-            if len(last_seen_child_bytes) > 100:
-                cutoff_ts = now_ts - 86400
-                expired_keys = [k for k, v in last_seen_child_bytes.items() if v.get("last_seen", 0) < cutoff_ts]
-                for k in expired_keys:
-                    del last_seen_child_bytes[k]
-
             conn.commit()
 
             if now_ts - last_api_daemon_prune_time > 300:
@@ -3000,8 +3388,9 @@ def accounting_daemon():
             last_seen_child_bytes.update(current_state)
             accounting_startup_pending = False
 
-            cursor.execute("SELECT id, username, max_traffic_gb, used_traffic_bytes, expire_date, is_active, max_devices, proxy_id, inactive_since, dns_shield FROM users")
-            users = cursor.fetchall()
+            if user_deltas:
+                cursor.execute("SELECT id, username, max_traffic_gb, used_traffic_bytes, expire_date, is_active, max_devices, proxy_id, inactive_since, dns_shield FROM users")
+                users = cursor.fetchall()
             cursor.execute("SELECT id, name, protocol, host, port, username, password, is_active FROM proxies")
             proxies_by_id = {row["id"]: dict(row) for row in cursor.fetchall()}
 
@@ -3072,7 +3461,6 @@ def accounting_daemon():
                                 print(f"[Auto-Delete] Removed inactive user '{candidate['username']}' (inactive since {candidate['inactive_since']}, limit {auto_del_days}d)")
 
             conn.commit()
-            conn.close()
 
             if auto_deleted_any:
                 invalidate_online_cache()
@@ -3092,10 +3480,22 @@ def accounting_daemon():
 
         except Exception as e:
             print(f"[!] Daemon exception: {e}", file=sys.stderr)
+            if daemon_conn is not None:
+                try:
+                    daemon_conn.close()
+                except Exception:
+                    pass
+                daemon_conn = None
+                daemon_conn_ino = None
 
         if shutdown_event.wait(2):
             break
 
+    if daemon_conn is not None:
+        try:
+            daemon_conn.close()
+        except Exception:
+            pass
     cleanup_proxy_routing()
     cleanup_dns_shield()
 
@@ -4096,6 +4496,57 @@ def get_top_network_users():
         print(f"[!] Error in get_top_network_users: {e}", file=sys.stderr)
         return jsonify({"success": False, "error": str(e)}), 500
 
+def get_dashboard_snapshot_json(ttl=1.5):
+    global _sse_snapshot_json, _sse_snapshot_time
+    now = time.time()
+    with _sse_snapshot_lock:
+        if _sse_snapshot_json is not None and (now - _sse_snapshot_time) < ttl:
+            return _sse_snapshot_json
+
+    online = get_online_users()
+
+    conn = get_db()
+    try:
+        cursor = conn.cursor()
+        cursor.execute("SELECT * FROM users ORDER BY id DESC")
+        all_users = cursor.fetchall()
+        proxies_map = get_proxies_map(cursor)
+        all_time_traffic_bytes = get_all_time_traffic_bytes(cursor)
+    finally:
+        conn.close()
+
+    total_users = len(all_users)
+    active_users = sum(1 for u in all_users if (u["is_active"] or 0) == 1)
+    total_traffic_bytes = sum((u["used_traffic_bytes"] or 0) for u in all_users)
+    online_count = sum(1 for u in all_users if (u["is_active"] or 0) == 1 and u["username"] in online) if online else 0
+
+    users_live = {
+        u["id"]: format_user_payload(dict(u), online, proxies_map)
+        for u in all_users
+    }
+
+    sys_metrics = get_system_metrics()
+
+    payload = {
+        "stats": {
+            "total_users": total_users,
+            "active_users": active_users,
+            "online_count": online_count,
+            "total_traffic": format_bytes_val(total_traffic_bytes),
+            "all_time_traffic": format_bytes_val(all_time_traffic_bytes)
+        },
+        "sys": sys_metrics,
+        "vpn_enabled": (get_system_config("vpn_enabled", "1") == "1"),
+        "update_available": (get_system_config("update_available", "0") == "1"),
+        "latest_version": get_system_config("latest_available_version", APP_VERSION),
+        "users_live": users_live
+    }
+    serialized = json.dumps(payload)
+    with _sse_snapshot_lock:
+        _sse_snapshot_json = serialized
+        _sse_snapshot_time = time.time()
+    return serialized
+
 @app.route("/api/stream")
 @login_required
 def sse_stream():
@@ -4116,52 +4567,19 @@ def sse_stream():
                 if not stream_login_time or (int(time.time()) - int(stream_login_time)) >= (stream_timeout_mins * 60):
                     break
                 conn = get_db()
-                cursor = conn.cursor()
-                if stream_admin_id:
-                    cursor.execute("SELECT id, username, password_hash FROM admin WHERE id = ?", (stream_admin_id,))
-                else:
-                    cursor.execute("SELECT id, username, password_hash FROM admin WHERE username = ?", (stream_admin_user,))
-                admin = cursor.fetchone()
-                if not admin or admin["username"] != stream_admin_user or admin["password_hash"] != stream_auth_hash:
+                try:
+                    cursor = conn.cursor()
+                    if stream_admin_id:
+                        cursor.execute("SELECT id, username, password_hash FROM admin WHERE id = ?", (stream_admin_id,))
+                    else:
+                        cursor.execute("SELECT id, username, password_hash FROM admin WHERE username = ?", (stream_admin_user,))
+                    admin = cursor.fetchone()
+                finally:
                     conn.close()
+                if not admin or admin["username"] != stream_admin_user or admin["password_hash"] != stream_auth_hash:
                     break
 
-                online = get_online_users()
-
-                cursor.execute("SELECT * FROM users ORDER BY id DESC")
-                all_users = cursor.fetchall()
-                proxies_map = get_proxies_map(cursor)
-                all_time_traffic_bytes = get_all_time_traffic_bytes(cursor)
-                conn.close()
-
-                total_users = len(all_users)
-                active_users = sum(1 for u in all_users if (u["is_active"] or 0) == 1)
-                total_traffic_bytes = sum((u["used_traffic_bytes"] or 0) for u in all_users)
-                online_count = sum(1 for u in all_users if (u["is_active"] or 0) == 1 and u["username"] in online) if online else 0
-
-                users_live = {
-                    u["id"]: format_user_payload(dict(u), online, proxies_map)
-                    for u in all_users
-                }
-
-                sys_metrics = get_system_metrics()
-
-                payload = {
-                    "stats": {
-                        "total_users": total_users,
-                        "active_users": active_users,
-                        "online_count": online_count,
-                        "total_traffic": format_bytes_val(total_traffic_bytes),
-                        "all_time_traffic": format_bytes_val(all_time_traffic_bytes)
-                    },
-                    "sys": sys_metrics,
-                    "vpn_enabled": (get_system_config("vpn_enabled", "1") == "1"),
-                    "update_available": (get_system_config("update_available", "0") == "1"),
-                    "latest_version": get_system_config("latest_available_version", APP_VERSION),
-                    "users_live": users_live
-                }
-
-                yield f"data: {json.dumps(payload)}\n\n"
+                yield f"data: {get_dashboard_snapshot_json()}\n\n"
             except GeneratorExit:
                 break
             except Exception as e:
