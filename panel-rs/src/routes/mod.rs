@@ -558,19 +558,125 @@ pub async fn parse_body_input(headers: &HeaderMap, body: axum::body::Bytes) -> P
         return out;
     }
 
-    if ct.contains("application/x-www-form-urlencoded") || !ct.contains("multipart/form-data") {
+    if ct.contains("multipart/form-data") {
+        parse_multipart_fields(&ct_orig(headers), &body, &mut out.form);
+        return out;
+    }
+
+    if ct.contains("application/x-www-form-urlencoded") {
         for (k, v) in url::form_urlencoded::parse(&body) {
             out.form.insert(k.into_owned(), v.into_owned());
         }
-        if out.form.is_empty() {
-            if let Ok(val) = serde_json::from_slice::<Value>(&body) {
-                if val.is_object() {
-                    out.json = Some(val);
-                }
+        return out;
+    }
+
+    for (k, v) in url::form_urlencoded::parse(&body) {
+        out.form.insert(k.into_owned(), v.into_owned());
+    }
+    if out.form.is_empty() {
+        if let Ok(val) = serde_json::from_slice::<Value>(&body) {
+            if val.is_object() {
+                out.json = Some(val);
             }
         }
     }
     out
+}
+
+fn ct_orig(headers: &HeaderMap) -> String {
+    headers
+        .get(CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("")
+        .to_string()
+}
+
+fn parse_multipart_fields(content_type: &str, body: &[u8], out: &mut HashMap<String, String>) {
+    let boundary = content_type
+        .split(';')
+        .skip(1)
+        .find_map(|param| {
+            let (k, v) = param.trim().split_once('=')?;
+            if k.trim().eq_ignore_ascii_case("boundary") {
+                Some(v.trim().trim_matches('"').to_string())
+            } else {
+                None
+            }
+        });
+    let Some(boundary) = boundary.filter(|b| !b.is_empty()) else {
+        return;
+    };
+
+    let delim = format!("--{boundary}");
+    let delim_bytes = delim.as_bytes();
+
+    // Split body on `--boundary`
+    let mut start = 0usize;
+    while let Some(pos) = find_subslice(&body[start..], delim_bytes) {
+        let part_start = start + pos + delim_bytes.len();
+        if part_start + 2 <= body.len() && &body[part_start..part_start + 2] == b"--" {
+            break;
+        }
+        let next_pos = match find_subslice(&body[part_start..], delim_bytes) {
+            Some(p) => part_start + p,
+            None => break,
+        };
+        let mut part = &body[part_start..next_pos];
+        if part.starts_with(b"\r\n") {
+            part = &part[2..];
+        } else if part.starts_with(b"\n") {
+            part = &part[1..];
+        }
+        if part.ends_with(b"\r\n") {
+            part = &part[..part.len() - 2];
+        } else if part.ends_with(b"\n") {
+            part = &part[..part.len() - 1];
+        }
+
+        let (hdr_bytes, val_bytes) = if let Some(idx) = find_subslice(part, b"\r\n\r\n") {
+            (&part[..idx], &part[idx + 4..])
+        } else if let Some(idx) = find_subslice(part, b"\n\n") {
+            (&part[..idx], &part[idx + 2..])
+        } else {
+            start = next_pos;
+            continue;
+        };
+
+        let hdr_str = String::from_utf8_lossy(hdr_bytes);
+        let mut field_name: Option<String> = None;
+        let mut is_file = false;
+        for line in hdr_str.lines() {
+            if line.to_ascii_lowercase().starts_with("content-disposition:") {
+                for seg in line.split(';') {
+                    let s = seg.trim();
+                    if let Some((k, v)) = s.split_once('=') {
+                        let k = k.trim().to_ascii_lowercase();
+                        let v = v.trim().trim_matches('"');
+                        if k == "name" {
+                            field_name = Some(v.to_string());
+                        } else if k == "filename" {
+                            is_file = true;
+                        }
+                    }
+                }
+            }
+        }
+        if !is_file {
+            if let Some(name) = field_name {
+                out.insert(name, String::from_utf8_lossy(val_bytes).into_owned());
+            }
+        }
+        start = next_pos;
+    }
+}
+
+fn find_subslice(haystack: &[u8], needle: &[u8]) -> Option<usize> {
+    if needle.is_empty() || needle.len() > haystack.len() {
+        return None;
+    }
+    haystack
+        .windows(needle.len())
+        .position(|window| window == needle)
 }
 
 pub async fn read_multipart_file_and_fields(

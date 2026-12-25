@@ -136,6 +136,28 @@ async fn test_full_http_flows_security_and_api_v1() {
     assert_eq!(j["success"], true);
     assert_eq!(j["redirect"], "/secretpanel/");
 
+    // 3b. Valid login via multipart/form-data (browser FormData) also returns 200
+    let mp_boundary = "----IkeUiTestBoundary123";
+    let mp_body = format!(
+        "--{mp_boundary}\r\nContent-Disposition: form-data; name=\"username\"\r\n\r\nadmin\r\n--{mp_boundary}\r\nContent-Disposition: form-data; name=\"password\"\r\n\r\nAdminPass123\r\n--{mp_boundary}--\r\n"
+    );
+    let req = Request::builder()
+        .method("POST")
+        .uri("/login")
+        .header(
+            CONTENT_TYPE,
+            format!("multipart/form-data; boundary={mp_boundary}"),
+        )
+        .header("X-Requested-With", "XMLHttpRequest")
+        .header("X-Forwarded-Prefix", "/secretpanel")
+        .header("X-Real-IP", "10.0.0.4")
+        .body(Body::from(mp_body))
+        .unwrap();
+    let resp = app.clone().oneshot(req).await.unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    let j: Value = serde_json::from_slice(&resp.into_body().collect().await.unwrap().to_bytes()).unwrap();
+    assert_eq!(j["success"], true);
+
     // 4. GET / dashboard with prefix
     let req = Request::builder()
         .uri("/")
