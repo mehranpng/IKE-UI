@@ -666,15 +666,7 @@
         </header>
 
         <main class="sub-container">
-            <div id="subAlertBox">
-                {% with messages = get_flashed_messages(with_categories=true) %}
-                    {% if messages %}
-                        {% for category, message in messages %}
-                            <div class="alert alert-{{ category }}">{{ message }}</div>
-                        {% endfor %}
-                    {% endif %}
-                {% endwith %}
-            </div>
+            <div id="subAlertBox">{%- with messages = get_flashed_messages(with_categories=true) -%}{%- if messages -%}{%- for category, message in messages -%}<div class="alert alert-{{ category }}">{{ message }}</div>{%- endfor -%}{%- endif -%}{%- endwith -%}</div>
 
             <div class="sub-grid">
                 <div class="sub-card">
