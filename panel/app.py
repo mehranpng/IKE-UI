@@ -1038,6 +1038,9 @@ echo "$$" > "$LOCK_FILE"
 
 update_status "running" "fetching" 15 "Fetching latest stable releases from GitHub..."
 cd "$INSTALL_DIR"
+export GIT_CONFIG_COUNT=1
+export GIT_CONFIG_KEY_0=safe.directory
+export GIT_CONFIG_VALUE_0="$INSTALL_DIR"
 git remote set-url origin "https://github.com/mehranpng/IKE-UI.git" 2>/dev/null || true
 git fetch --all --tags --prune --force
 git fetch origin "+refs/tags/*:refs/tags/*" --prune --force 2>/dev/null || true
