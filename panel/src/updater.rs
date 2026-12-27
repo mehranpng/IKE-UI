@@ -457,6 +457,11 @@ rm -rf "$TMP_DIR"
 "$BIN_PATH" --set-config is_newer_commit 0
 "$BIN_PATH" --set-config last_update_check 0
 
+if [ -x "${{INSTALL_DIR}}/install.sh" ]; then
+    update_status "running" "vpn" 80 "Verifying StrongSwan IPsec engine..."
+    "${{INSTALL_DIR}}/install.sh" --configure-strongswan || true
+fi
+
 update_status "running" "nginx" 85 "Verifying web server configuration..."
 if command -v nginx >/dev/null 2>&1 && nginx -t >/dev/null 2>&1; then
     systemctl reload nginx 2>/dev/null || true

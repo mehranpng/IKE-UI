@@ -170,7 +170,7 @@ async fn test_full_http_flows_security_and_api_v1() {
     let dash_html = String::from_utf8(resp.into_body().collect().await.unwrap().to_bytes().to_vec()).unwrap();
     let csrf = extract_csrf(&dash_html);
     assert!(!csrf.is_empty(), "CSRF token missing from dashboard");
-    assert!(dash_html.contains("v2.0.0"));
+    assert!(dash_html.contains("v2.0.1"));
 
     // 5. CSRF enforcement on POST /user/add
     let req = Request::builder()
@@ -313,7 +313,7 @@ async fn test_full_http_flows_security_and_api_v1() {
     let resp = app.clone().oneshot(req).await.unwrap();
     assert_eq!(resp.status(), StatusCode::OK);
     let j: Value = serde_json::from_slice(&resp.into_body().collect().await.unwrap().to_bytes()).unwrap();
-    assert_eq!(j["version"], "2.0.0");
+    assert_eq!(j["version"], "2.0.1");
     assert_eq!(j["stats"]["total_accounts"], 2);
 
     let req = Request::builder()

@@ -12,7 +12,7 @@ import sqlite3
 import subprocess
 import sys
 
-APP_VERSION = "2.0.0"
+APP_VERSION = "2.0.1"
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 INSTALL_DIR = os.path.dirname(BASE_DIR)
 DB_PATH = os.environ.get("DB_PATH", "/etc/strongswan-panel/panel.db")

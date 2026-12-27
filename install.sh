@@ -2,7 +2,7 @@
 set -e
 
 REPO_URL="https://github.com/mehranpng/IKE-UI.git"
-APP_VERSION="2.0.0"
+APP_VERSION="2.0.1"
 INSTALL_DIR="/opt/ike-ui"
 PANEL_DIR="${INSTALL_DIR}/panel"
 DB_DIR="/etc/strongswan-panel"
@@ -171,17 +171,193 @@ nginx_http2_listen_block() {
     printf '    listen %s ssl http2;' "$port"
 }
 
-configure_strongswan_plugins() {
-    local charon_dir="/etc/strongswan.d/charon"
-    if [ -f "${charon_dir}/kernel-libipsec.conf" ]; then
-        sed -i -E 's/^[[:space:]]*load[[:space:]]*=.*/    load = no/' "${charon_dir}/kernel-libipsec.conf" 2>/dev/null || true
+find_esp4_modprobe_blocks() {
+    local d
+    for d in /etc/modprobe.d /lib/modprobe.d /run/modprobe.d; do
+        [ -d "$d" ] || continue
+        grep -rnE '^[[:space:]]*(install[[:space:]]+(esp4|xfrm_user|xfrm_algo)[[:space:]]+.*(false|true)|blacklist[[:space:]]+(esp4|xfrm_user|xfrm_algo)\b)' "$d" 2>/dev/null || true
+    done
+}
+
+kernel_esp4_available() {
+    if [ -d /sys/module/esp4 ] || grep -qE '^esp4 ' /proc/modules 2>/dev/null; then
+        return 0
     fi
+    local kver
+    kver=$(uname -r 2>/dev/null || true)
+    if [ -n "$kver" ] && [ -f "/lib/modules/${kver}/modules.builtin" ]; then
+        if grep -qE '(^|/)esp4\.ko(\.|$)' "/lib/modules/${kver}/modules.builtin" 2>/dev/null; then
+            return 0
+        fi
+    fi
+    if command -v modprobe >/dev/null 2>&1; then
+        if modprobe esp4 >/dev/null 2>&1; then
+            if [ -d /sys/module/esp4 ] || grep -qE '^esp4 ' /proc/modules 2>/dev/null; then
+                return 0
+            fi
+        fi
+    fi
+    return 1
+}
+
+esp4_module_file_exists() {
+    command -v modinfo >/dev/null 2>&1 && modinfo -n esp4 >/dev/null 2>&1
+}
+
+kernel_libipsec_so_exists() {
+    local p
+    for p in /usr/lib/ipsec/plugins/libstrongswan-kernel-libipsec.so \
+             /usr/lib/*/ipsec/plugins/libstrongswan-kernel-libipsec.so \
+             /usr/local/lib/ipsec/plugins/libstrongswan-kernel-libipsec.so; do
+        if [ -f "$p" ]; then
+            return 0
+        fi
+    done
+    return 1
+}
+
+kernel_libipsec_available() {
+    if [ ! -c /dev/net/tun ]; then
+        if command -v modprobe >/dev/null 2>&1; then
+            modprobe tun >/dev/null 2>&1 || true
+        fi
+    fi
+    [ -c /dev/net/tun ] || return 1
+    [ -f "/etc/strongswan.d/charon/kernel-libipsec.conf" ] || return 1
+    kernel_libipsec_so_exists || return 1
+    return 0
+}
+
+set_charon_plugin_load() {
+    local plugin="$1"
+    local target="$2"
+    local conf="/etc/strongswan.d/charon/${plugin}.conf"
+    [ -f "$conf" ] || return 1
+
+    local prev="unset"
+    if grep -qE '^[[:space:]]*load[[:space:]]*=' "$conf" 2>/dev/null; then
+        prev=$(grep -E '^[[:space:]]*load[[:space:]]*=' "$conf" | head -n1 | sed -E 's/.*=[[:space:]]*([^[:space:]#]+).*/\1/')
+    fi
+
+    if [ "$prev" = "$target" ]; then
+        return 0
+    fi
+
+    if grep -qE '^[[:space:]]*load[[:space:]]*=' "$conf" 2>/dev/null; then
+        sed -i -E "s/^[[:space:]]*load[[:space:]]*=.*/    load = ${target}/" "$conf" 2>/dev/null || return 1
+    elif grep -qE '^[[:space:]]*#[[:space:]]*load[[:space:]]*=' "$conf" 2>/dev/null; then
+        sed -i -E "s/^[[:space:]]*#[[:space:]]*load[[:space:]]*=.*/    load = ${target}/" "$conf" 2>/dev/null || return 1
+    elif grep -qE '^[[:space:]]*\}' "$conf" 2>/dev/null; then
+        sed -i -E "0,/^[[:space:]]*\}/s/^[[:space:]]*\}/    load = ${target}\n}/" "$conf" 2>/dev/null || return 1
+    else
+        printf '\n%s {\n    load = %s\n}\n' "$plugin" "$target" >> "$conf"
+    fi
+    STRONGSWAN_PLUGINS_CHANGED=1
+    return 0
+}
+
+configure_strongswan_plugins() {
+    local mode="${1:-strict}"
+    local allow_apt="${2:-0}"
+    local restart_if_changed="${3:-0}"
+    local charon_dir="/etc/strongswan.d/charon"
+    STRONGSWAN_PLUGINS_CHANGED=0
+    local selected_mode=""
+
+    if kernel_esp4_available; then
+        selected_mode="kernel-netlink"
+    else
+        local blocks
+        blocks=$(find_esp4_modprobe_blocks)
+
+        if [ -z "$blocks" ] && ! esp4_module_file_exists && [ "$allow_apt" = "1" ] && command -v apt-get >/dev/null 2>&1; then
+            local kver
+            kver=$(uname -r 2>/dev/null || true)
+            if [ -n "$kver" ] && apt-cache show "linux-modules-extra-${kver}" >/dev/null 2>&1; then
+                echo -e "${YELLOW}[*] Kernel esp4 module not found; attempting to install linux-modules-extra-${kver}...${NC}"
+                apt-get install -y "linux-modules-extra-${kver}" >/dev/null 2>&1 || true
+            fi
+            if kernel_esp4_available; then
+                selected_mode="kernel-netlink"
+            fi
+        fi
+
+        if [ -z "$selected_mode" ]; then
+            if kernel_libipsec_available; then
+                selected_mode="kernel-libipsec"
+                if [ -n "$blocks" ]; then
+                    echo -e "${YELLOW}[!] Kernel ESP module (esp4) is blocked by system modprobe policy:${NC}"
+                    echo "$blocks" | sed 's/^/    /'
+                    echo -e "${YELLOW}[!] Keeping modprobe policy untouched and enabling userspace 'kernel-libipsec' fallback.${NC}"
+                elif ! esp4_module_file_exists; then
+                    echo -e "${YELLOW}[!] Kernel ESP module (esp4) is missing for kernel $(uname -r).${NC}"
+                    echo -e "${YELLOW}[!] Enabling userspace 'kernel-libipsec' fallback.${NC}"
+                else
+                    echo -e "${YELLOW}[!] Kernel ESP module (esp4) could not be loaded on this server.${NC}"
+                    echo -e "${YELLOW}[!] Enabling userspace 'kernel-libipsec' fallback.${NC}"
+                fi
+            else
+                echo ""
+                echo -e "${RED}${BOLD}[X] Error: No usable IPsec data plane found on this server.${NC}"
+                echo -e "${YELLOW}    Kernel IPsec (esp4 / kernel-netlink) failed:${NC}"
+                if [ -n "$blocks" ]; then
+                    echo -e "      • Blocked by modprobe policy:"
+                    echo "$blocks" | sed 's/^/        /'
+                elif ! esp4_module_file_exists; then
+                    echo -e "      • Kernel module 'esp4' is not installed for $(uname -r)."
+                else
+                    echo -e "      • 'modprobe esp4' failed (restricted kernel or container)."
+                fi
+                echo -e "${YELLOW}    Userspace fallback (kernel-libipsec) failed:${NC}"
+                if [ ! -c /dev/net/tun ]; then
+                    echo -e "      • '/dev/net/tun' device is missing or unavailable."
+                fi
+                if [ ! -f "${charon_dir}/kernel-libipsec.conf" ]; then
+                    echo -e "      • '${charon_dir}/kernel-libipsec.conf' not found (install libcharon-extra-plugins)."
+                elif ! kernel_libipsec_so_exists; then
+                    echo -e "      • 'libstrongswan-kernel-libipsec.so' not found (install libcharon-extra-plugins)."
+                fi
+                echo ""
+                echo -e "${YELLOW}    How to fix:${NC}"
+                if [ -n "$blocks" ]; then
+                    echo -e "      • Verify your kernel is patched for the referenced CVE, then remove/comment"
+                    echo -e "        the blocking line(s) in /etc/modprobe.d/ and re-run installation."
+                else
+                    echo -e "      • Ask your VPS provider to enable kernel IPsec (esp4 / xfrm_user) or /dev/net/tun,"
+                    echo -e "        or use a KVM VPS with full kernel module support."
+                fi
+                echo ""
+                if [ "$mode" = "strict" ]; then
+                    return 1
+                fi
+            fi
+        fi
+    fi
+
+    if [ "$selected_mode" = "kernel-netlink" ]; then
+        if [ -f "${charon_dir}/kernel-libipsec.conf" ]; then
+            set_charon_plugin_load "kernel-libipsec" "no"
+        fi
+        echo -e "${GREEN}[+] IPsec data plane: kernel-netlink (esp4 active).${NC}"
+    elif [ "$selected_mode" = "kernel-libipsec" ]; then
+        set_charon_plugin_load "kernel-libipsec" "yes"
+        echo -e "${GREEN}[+] IPsec data plane: kernel-libipsec (userspace TUN fallback).${NC}"
+    fi
+
     local p
     for p in eap-mschapv2 eap-identity md4 des; do
         if [ -f "${charon_dir}/${p}.conf" ] && grep -qE '^[[:space:]]*load[[:space:]]*=[[:space:]]*no' "${charon_dir}/${p}.conf"; then
-            sed -i -E 's/^[[:space:]]*load[[:space:]]*=[[:space:]]*no/    load = yes/' "${charon_dir}/${p}.conf" 2>/dev/null || true
+            set_charon_plugin_load "$p" "yes"
         fi
     done
+
+    if [ "$restart_if_changed" = "1" ] && [ "$STRONGSWAN_PLUGINS_CHANGED" -eq 1 ]; then
+        if systemctl is-active --quiet strongswan.service 2>/dev/null || systemctl is-active --quiet strongswan-starter.service 2>/dev/null; then
+            echo -e "${CYAN}[*] StrongSwan plugin settings changed; restarting VPN service...${NC}"
+            manage_vpn_service restart
+        fi
+    fi
+    return 0
 }
 
 _split_pem_chain() {
@@ -1253,6 +1429,12 @@ install_all() {
     # Prevent legacy strongswan-starter daemon from conflicting with charon-systemd on UDP 500/4500
     systemctl disable --now strongswan-starter.service 2>/dev/null || true
 
+    echo -e "${CYAN}[*] Verifying IPsec data plane support (esp4 / kernel-libipsec)...${NC}"
+    if ! configure_strongswan_plugins strict 1 0; then
+        echo -e "${RED}${BOLD}[X] Installation stopped because this server cannot run IKEv2/IPsec.${NC}"
+        exit 1
+    fi
+
     setup_cli_shortcut
 
     echo -e "${CYAN}[2/7] Checking Let's Encrypt SSL for ${DOMAIN}...${NC}"
@@ -1276,7 +1458,7 @@ install_all() {
     write_certbot_deploy_hook
 
     echo -e "${CYAN}[4/7] Generating StrongSwan (swanctl) configs...${NC}"
-    configure_strongswan_plugins
+    configure_strongswan_plugins strict 0 0 || exit 1
     generate_swanctl_config "$DOMAIN"
 
     mkdir -p "${DB_DIR}"
@@ -1613,7 +1795,11 @@ update_ike_ui() {
     set_db_config last_update_check 0
     echo -e "${GREEN}[+] Database schema verified and updated.${NC}"
 
-    configure_strongswan_plugins
+    if [ -x "${INSTALL_DIR}/install.sh" ]; then
+        "${INSTALL_DIR}/install.sh" --configure-strongswan || true
+    else
+        configure_strongswan_plugins warn 0 1 || true
+    fi
 
     local cur_dom
     cur_dom=$(get_current_domain)
@@ -2308,6 +2494,11 @@ case "$1" in
         ;;
     --migrate-rust)
         migrate_service_to_rust
+        exit $?
+        ;;
+    --configure-strongswan)
+        check_root
+        configure_strongswan_plugins warn 0 1
         exit $?
         ;;
     --apply-firewall)
