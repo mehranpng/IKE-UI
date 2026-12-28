@@ -655,7 +655,7 @@ impl ViciManager {
                         }
                     }
                     if is_active == 1 {
-                        active_users.push((escape_secret(&uname), escape_secret(&pwd)));
+                        active_users.push((sanitize_secret(&uname), sanitize_secret(&pwd)));
                     }
                 }
             }
@@ -665,19 +665,7 @@ impl ViciManager {
             if let Some(parent) = self.cfg.swanctl_secrets_path.parent() {
                 let _ = fs::create_dir_all(parent);
             }
-            let content = if active_users.is_empty() {
-                "secrets {\n}\n".to_string()
-            } else {
-                let mut lines = vec!["secrets {".to_string()];
-                for (idx, (u, p)) in active_users.iter().enumerate() {
-                    lines.push(format!("    eap-{idx} {{"));
-                    lines.push(format!("        id = \"{u}\""));
-                    lines.push(format!("        secret = \"{p}\""));
-                    lines.push("    }".to_string());
-                }
-                lines.push("}".to_string());
-                lines.join("\n") + "\n"
-            };
+            let content = render_swanctl_secrets(&active_users);
             let _ = write_secrets_file(&self.cfg.swanctl_secrets_path, &content);
             let _ = Command::new("swanctl")
                 .args(["--load-creds", "--clear", "--noprompt"])
@@ -685,11 +673,8 @@ impl ViciManager {
                 .stderr(Stdio::null())
                 .status();
         } else {
-            let mut lines = vec![": RSA privkey.pem".to_string()];
-            for (u, p) in active_users {
-                lines.push(format!("\"{u}\" : EAP \"{p}\""));
-            }
-            let _ = write_secrets_file(&self.cfg.secrets_path, &(lines.join("\n") + "\n"));
+            let content = render_ipsec_secrets(&active_users);
+            let _ = write_secrets_file(&self.cfg.secrets_path, &content);
             let _ = Command::new("ipsec")
                 .arg("rereadsecrets")
                 .stdout(Stdio::null())
@@ -699,12 +684,51 @@ impl ViciManager {
     }
 }
 
-fn escape_secret(val: &str) -> String {
+fn sanitize_secret(val: &str) -> String {
     val.chars()
         .filter(|&c| c != '\r' && c != '\n' && c != '\0')
-        .collect::<String>()
+        .collect()
+}
+
+fn escape_secret(val: &str) -> String {
+    sanitize_secret(val)
         .replace('\\', "\\\\")
         .replace('"', "\\\"")
+}
+
+fn render_swanctl_secrets(active_users: &[(String, String)]) -> String {
+    if active_users.is_empty() {
+        return "secrets {\n}\n".to_string();
+    }
+    let mut lines = vec!["secrets {".to_string()];
+    for (idx, (u, p)) in active_users.iter().enumerate() {
+        let id = escape_secret(u);
+        let secret_hex = hex::encode(sanitize_secret(p).as_bytes());
+        lines.push(format!("    eap-{idx} {{"));
+        lines.push(format!("        id = \"{id}\""));
+        lines.push(format!("        secret = 0x{secret_hex}"));
+        lines.push("    }".to_string());
+    }
+    lines.push("}".to_string());
+    lines.join("\n") + "\n"
+}
+
+fn render_ipsec_secrets(active_users: &[(String, String)]) -> String {
+    let mut lines = vec![": RSA privkey.pem".to_string()];
+    for (u, p) in active_users {
+        let id = escape_secret(u);
+        let raw_p = sanitize_secret(p);
+        let needs_hex = raw_p.chars().any(|c| {
+            c == '#' || c == '"' || c == '\\' || c == ';' || c.is_whitespace() || !c.is_ascii()
+        }) || raw_p.starts_with("0x")
+            || raw_p.starts_with("0s");
+        if needs_hex {
+            lines.push(format!("\"{id}\" : EAP 0x{}", hex::encode(raw_p.as_bytes())));
+        } else {
+            lines.push(format!("\"{id}\" : EAP \"{raw_p}\""));
+        }
+    }
+    lines.join("\n") + "\n"
 }
 
 fn write_secrets_file(path: &Path, content: &str) -> std::io::Result<()> {
@@ -1485,5 +1509,25 @@ mod tests {
             entries[0].1.get("remote-eap-id").and_then(|v| v.as_str()),
             Some("alice")
         );
+    }
+
+    #[test]
+    fn test_secret_rendering_special_chars() {
+        let users = vec![
+            ("Seytan".to_string(), "Abc###123".to_string()),
+            ("tricky".to_string(), "p\"w\\d; #x\r\n".to_string()),
+            ("plain".to_string(), "SimplePass1".to_string()),
+        ];
+
+        let swanctl = render_swanctl_secrets(&users);
+        assert!(swanctl.contains(&format!("secret = 0x{}", hex::encode("Abc###123"))));
+        assert!(swanctl.contains(&format!("secret = 0x{}", hex::encode("p\"w\\d; #x"))));
+        assert!(swanctl.contains(&format!("secret = 0x{}", hex::encode("SimplePass1"))));
+        assert!(!swanctl.contains("###"));
+
+        let legacy = render_ipsec_secrets(&users);
+        assert!(legacy.contains(&format!("\"Seytan\" : EAP 0x{}", hex::encode("Abc###123"))));
+        assert!(legacy.contains(&format!("\"tricky\" : EAP 0x{}", hex::encode("p\"w\\d; #x"))));
+        assert!(legacy.contains("\"plain\" : EAP \"SimplePass1\""));
     }
 }

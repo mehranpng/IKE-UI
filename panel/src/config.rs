@@ -3,7 +3,7 @@ use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
-pub const APP_VERSION: &str = "2.0.1";
+pub const APP_VERSION: &str = "2.0.2";
 pub const BUILD_COMMIT: &str = match option_env!("IKE_UI_BUILD_COMMIT") {
     Some(s) => s,
     None => "",

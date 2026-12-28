@@ -269,11 +269,11 @@ mod tests {
         let env = build_env();
         let globals = context! {
             csrf_token => "tok123",
-            app_version => "2.0.1",
+            app_version => "2.0.2",
             current_admin => "admin",
             vpn_enabled => true,
             update_available => false,
-            latest_version => "2.0.1",
+            latest_version => "2.0.2",
             base_path => "/panel",
             request => context! { script_root => "/panel" },
             panel_path => "panel",
@@ -328,7 +328,7 @@ mod tests {
                 auto_delete_inactive_enabled => false,
                 auto_delete_inactive_days => 7,
                 update_available => false,
-                latest_version => "2.0.1",
+                latest_version => "2.0.2",
                 is_newer_commit => false,
                 latest_commit => "",
                 current_commit => "abcdef1",
